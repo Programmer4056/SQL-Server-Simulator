@@ -14,7 +14,7 @@ try:
     from PySide6.QtWidgets import QApplication,QPushButton,QLabel
     from core import LabDatabase,Column
     from widgets import Diagram
-    from app import MainWindow
+    from qt_test_support import MainWindow
     HAS_QT=True
 except ImportError:
     HAS_QT=False

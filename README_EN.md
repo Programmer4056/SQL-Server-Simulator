@@ -1,3 +1,37 @@
+# SQL Server Simulator — revised v0.8.10
+
+An offline educational desktop simulator with Persian and English UI. The storage engine is **SQLite**, not Microsoft SQL Server.
+
+## Quick start
+
+1. On Windows x64, extract the entire bundled offline ZIP and run `Start_SQLServerSimulator.cmd`. Keep the `runtime` folder next to the launcher. For source builds, see the build instructions below.
+2. Create/open a database, then use **New Table** and **Relationship Wizard** to design tables and foreign keys.
+3. **New Query** opens an independent SQL document. `F5` executes the active editor or selected text. `Ctrl+S` saves it, and `Ctrl+Shift+S` saves it under another name. All tabs share the active database.
+4. In **Database Diagram**, choose **Focus Diagram** for more workspace and **Export Diagram (PNG/PDF)** for a readable output. The vector PDF is recommended for large diagrams.
+5. Select records in Data and use Delete or right-click Delete; review important changes and back up your project first.
+6. Open **Help → SQL Server Compatibility & Learning Guide** for examples and the simulator's actual limitations.
+
+Practice aggregates (MAX, MIN, SUM, AVG, COUNT), GROUP BY, HAVING, nested SELECT and basic TOP with the sample [Aggregate_Lab_v0_8_10.sql](examples/Aggregate_Lab_v0_8_10.sql). Run setup once, then select each query and press F5. More advanced TOP forms and full SQL Server semantics are not supported.
+
+Simple table definitions now support SQL Server MAX-length types: NVARCHAR(MAX), VARCHAR(MAX), and VARBINARY(MAX), which retain their logical names but use SQLite TEXT/BLOB storage. This length specifier is different from MAX(column). Computed columns are not fully supported by the designer/exporter; such script exports stop with an explicit warning. See the built-in guide.
+
+### One-to-one relationships (1:1)
+
+Use Relationship Wizard → One-to-one (shared PK or UNIQUE FK). Select the referenced parent PK, then the actual child FK (an existing/new separate field or a compatible shared PK). The separate FK receives a UNIQUE rule if needed; existing child PKs, rows, constraints and supported schema objects are preserved. A duplicate non-NULL FK, orphan value or a required NULL is rejected without rewriting existing data. A separate optional FK may be created on an already populated table; check the mapping before finishing.
+
+### Windows regression verification
+
+The test suite uses per-window temporary INI settings, not the developer’s persistent Windows preferences. The current fixes preserve exact SQL backup line endings and use the diagram control’s true geometry. Re-run the tests on the actual target Windows system before publishing an EXE. A Windows security block during PyInstaller (e.g., WinError 225) remains a separate issue; record the exact detection name and request official review rather than bypassing protection.
+
+## Screenshots and video tutorial
+
+Real screenshots of the revised release and a tutorial video link will be added after capture and publication. The above quick-start and built-in guide are available now.
+
+<!-- Add actual captures under docs/screenshots/ and link them here when available: overview, New Query, diagram export, record selection. -->
+<!-- Add the actual published Aparat or YouTube tutorial URL when available. -->
+
+---
+
 # v0.8.9: closable panels and offline Windows EXE
 
 - Obvious × controls on Object Explorer, Properties and Results docks; reopen from **View**.

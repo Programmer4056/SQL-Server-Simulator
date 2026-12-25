@@ -7,7 +7,7 @@ sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'src'))
 try:
     from PySide6.QtWidgets import QApplication,QLabel,QFrame,QTableWidget
     from PySide6.QtCore import Qt,QTimer
-    from app import MainWindow
+    from qt_test_support import MainWindow
     from dialogs import ScriptExportWizard,GridRowEditor,RelationshipWizard
     from widgets import WelcomePanel
     HAS_QT=True

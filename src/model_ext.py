@@ -225,14 +225,14 @@ def editable_records(db: LabDatabase, table: str, limit: int = 500):
     names = [c['name'] for c in cols]
     pk = [c['name'] for c in sorted(cols, key=lambda c: c['pk']) if c['pk']]
     if pk:
-        records = db.connection.execute(f'SELECT * FROM {q(table)} LIMIT ?', (limit,)).fetchall()
+        records = db.connection.execute(f'SELECT * FROM {q(table)} ORDER BY '+', '.join(map(q,pk))+' LIMIT ?', (limit,)).fetchall()
         rows = [tuple(row) for row in records]
         locators = [{'key': {name: row[name] for name in pk},
                      'original': dict(row)} for row in records]
     else:
         try:
             records = db.connection.execute(
-                f'SELECT _rowid_ AS __lab_row_locator__, * FROM {q(table)} LIMIT ?', (limit,)
+                f'SELECT _rowid_ AS __lab_row_locator__, * FROM {q(table)} ORDER BY _rowid_ LIMIT ?', (limit,)
             ).fetchall()
         except sqlite3.Error as exc:
             raise LabError('This table has no primary key or usable SQLite rowid; row editing is unavailable.') from exc
@@ -297,14 +297,30 @@ def update_record(db: LabDatabase, table: str, locator: dict, values: dict) -> N
         raise LabError(f'Update rejected by database constraints: {exc}') from exc
 
 
-def delete_record(db: LabDatabase, table: str, locator: dict) -> None:
-    """Delete one user-confirmed record; database FKs can veto the operation."""
+def delete_records(db: LabDatabase, table: str, locators) -> int:
+    """Delete the confirmed selection atomically, retaining optimistic row checks."""
     table = identifier(table)
-    where, params = _row_where(db, table, locator)
+    statements = [_row_where(db, table, locator) for locator in locators]
+    if not statements:
+        return 0
     try:
-        with db.connection:
-            cursor = db.connection.execute(f'DELETE FROM {q(table)} WHERE {where}', params)
-            if cursor.rowcount != 1:
-                raise LabError('This record was changed or deleted. Refresh before deleting.')
+        # SAVEPOINT also works if a caller already owns an outer transaction.
+        db.connection.execute('SAVEPOINT delete_selected_records')
+        try:
+            for where, params in statements:
+                cursor = db.connection.execute(f'DELETE FROM {q(table)} WHERE {where}', params)
+                if cursor.rowcount != 1:
+                    raise LabError('A selected record was changed or deleted. Refresh and try again.')
+            db.connection.execute('RELEASE delete_selected_records')
+        except BaseException:
+            db.connection.execute('ROLLBACK TO delete_selected_records')
+            db.connection.execute('RELEASE delete_selected_records')
+            raise
     except sqlite3.Error as exc:
         raise LabError(f'Delete rejected by referential integrity or other constraints: {exc}') from exc
+    return len(statements)
+
+
+def delete_record(db: LabDatabase, table: str, locator: dict) -> None:
+    """Keep the original single-record API."""
+    delete_records(db, table, (locator,))

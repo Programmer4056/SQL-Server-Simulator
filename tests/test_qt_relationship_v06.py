@@ -8,7 +8,7 @@ os.environ.setdefault('QT_QPA_PLATFORM','offscreen')
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'src'))
 try:
     from PySide6.QtWidgets import QApplication,QLabel,QScrollArea
-    from app import MainWindow
+    from qt_test_support import MainWindow
     from widgets import WelcomePanel
     from core import LabDatabase,Column
     HAS_QT=True

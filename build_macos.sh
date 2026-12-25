@@ -25,13 +25,13 @@ if [ ! -d dist/SQLServerSimulator.app ]; then
 fi
 # Preserve app bundle symlinks/metadata. Signing/notarization is NOT included.
 ditto -c -k --sequesterRsrc --keepParent dist/SQLServerSimulator.app \
-  "release/SQL_Server_Simulator_v0.8.9_macOS_$(uname -m).zip"
+  "release/SQL_Server_Simulator_v0.8.10_macOS_$(uname -m).zip"
 # Optional native drag-to-Applications disk image.
 rm -rf build/dmg-root
 mkdir -p build/dmg-root
 cp -R dist/SQLServerSimulator.app build/dmg-root/
 ln -s /Applications build/dmg-root/Applications
 hdiutil create -volname 'SQL Server Simulator' -srcfolder build/dmg-root \
-  -ov -format UDZO "release/SQL_Server_Simulator_v0.8.9_macOS_$(uname -m).dmg" >/dev/null
+  -ov -format UDZO "release/SQL_Server_Simulator_v0.8.10_macOS_$(uname -m).dmg" >/dev/null
 echo 'macOS outputs: release/*.zip and release/*.dmg'
 

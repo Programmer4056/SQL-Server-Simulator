@@ -4,7 +4,7 @@ cd /d "%~dp0"
 chcp 65001 >nul
 
 echo =========================================================
-echo SQL Server Simulator v0.8.9 - FAST START OFFLINE BUILDER
+echo SQL Server Simulator v0.8.10 - FAST START OFFLINE BUILDER
 echo Developed by Ali Sayyadi
 echo =========================================================
 echo.
@@ -19,7 +19,7 @@ if not exist "%VENV_PY%" goto missing_deps
 "%VENV_PY%" -c "import PySide6.QtWidgets, PyInstaller" >nul 2>nul
 if errorlevel 1 goto missing_deps
 
-rem Run the focused v0.8.9 tests before creating the release.
+rem Run the focused v0.8.10 tests before creating the release.
 set "QT_QPA_PLATFORM=offscreen"
 echo [1/3] Running focused release tests...
 "%VENV_PY%" -m unittest discover -s tests -p "test_v089*.py" -q
@@ -53,11 +53,11 @@ if not defined ISCC goto no_installer
 
 "%ISCC%" "%CD%\installer.iss"
 if errorlevel 1 goto installer_failed
-if not exist "installer_out\SQL_Server_Simulator_Setup_v0.8.9.exe" goto installer_failed
+if not exist "installer_out\SQL_Server_Simulator_Setup_v0.8.10.exe" goto installer_failed
 
 echo.
 echo [SUCCESS] ONE offline Setup.exe for students:
-echo      installer_out\SQL_Server_Simulator_Setup_v0.8.9.exe
+echo      installer_out\SQL_Server_Simulator_Setup_v0.8.10.exe
 echo Install once, then start the app from its shortcut.
 echo No Python, PySide6, SQL Server or internet needed at runtime.
 echo.

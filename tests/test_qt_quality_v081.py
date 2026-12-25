@@ -11,7 +11,7 @@ sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'src'))
 try:
     from PySide6.QtWidgets import QApplication, QPushButton, QScrollArea, QMessageBox, QLabel
     from PySide6.QtGui import QFontMetrics
-    from app import MainWindow
+    from qt_test_support import MainWindow
     from version_info import APP_VERSION
     HAS_QT=True
 except ImportError:

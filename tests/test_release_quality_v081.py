@@ -14,7 +14,7 @@ from tsql_compat import run_script
 
 class ReleaseConsistencyTests(unittest.TestCase):
     def test_single_canonical_version(self):
-        self.assertEqual(APP_VERSION,'0.8.9')
+        self.assertEqual(APP_VERSION,'0.8.10')
         app = (ROOT/'src/app.py').read_text(encoding='utf-8')
         self.assertIn('from version_info import APP_VERSION',app)
         self.assertNotIn("APP_VERSION='0.7.0'",app)

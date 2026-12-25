@@ -10,7 +10,7 @@ try:
     from PySide6.QtWidgets import QApplication,QDockWidget
     from PySide6.QtCore import Qt
     import app as app_module
-    from app import MainWindow
+    from qt_test_support import MainWindow
     from core import LabDatabase,Column
     HAS_QT=True
 except ImportError:

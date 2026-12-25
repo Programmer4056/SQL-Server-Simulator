@@ -19,10 +19,10 @@ class OfflinePackagingTests(unittest.TestCase):
         self.assertIn('--add-data',script)
         self.assertIn('PySide6.QtWidgets',script)
         self.assertNotIn('-m pip install',script)
-        self.assertIn('dist_offline\\SQLServerSimulator_Offline_v0.8.9.exe',script)
+        self.assertIn('dist_offline\\SQLServerSimulator_Offline_v0.8.10.exe',script)
 
     def test_release_consistency_and_ui_translations(self):
-        self.assertEqual(APP_VERSION, '0.8.9')
+        self.assertEqual(APP_VERSION, '0.8.10')
         for label in ('Show SQL Editor','Show Database Diagram',
                       'Show Welcome Screen','Show All Panels'):
             self.assertNotEqual(ui(label,'fa'),label)
@@ -33,7 +33,8 @@ class OfflinePackagingTests(unittest.TestCase):
 try:
     from PySide6.QtCore import Qt
     from PySide6.QtWidgets import QApplication
-    from app import MainWindow, ClearDockTitleBar
+    from app import ClearDockTitleBar
+    from qt_test_support import MainWindow
     HAS_QT=True
 except ImportError:
     HAS_QT=False

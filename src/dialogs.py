@@ -372,7 +372,7 @@ class RelationshipWizard(QWizard):
         self.kind = QComboBox()
         for label, value in [
             ('One-to-many  (1:N)', '1:N'),
-            ('One-to-one  (1:1 / shared primary key)', '1:1'),
+            ('One-to-one  (1:1 / shared PK or UNIQUE FK)', '1:1'),
             ('Many-to-many  (N:M / junction table)', 'N:M'),
             ('Self-referencing  (1:N / hierarchy)', 'SELF')
         ]:
@@ -422,7 +422,7 @@ class RelationshipWizard(QWizard):
             self.form_rows.append((lbl, widget))
         row('Referenced / parent table (1):', self.parent_combo)
         row('Referenced PRIMARY KEY:', self.parent_field)
-        row('Referencing / child table (N):', self.child_combo)
+        row('Referencing / child table:', self.child_combo)
         row('Child FOREIGN KEY:', self.child_field)
         row('Name of NEW child FK:', self.fk)
         row('', self.required)
@@ -441,8 +441,9 @@ class RelationshipWizard(QWizard):
         if source_table and target_table and source_table == target_table:
             initial_kind = 'SELF'
         elif source_field and target_field and source_table != target_table:
-            child_key_names = {c['name'].casefold() for c in db.columns(target_table) if c['pk']}
-            initial_kind = '1:1' if target_field.casefold() in child_key_names else '1:N'
+            # Imported schemas can have an independent UNIQUE FK; recognize
+            # either a shared single PK or a separate unique field.
+            initial_kind = '1:1' if db.is_unique_field(target_table,target_field) else '1:N'
         if initial_kind:
             at = self.kind.findData(initial_kind)
             if at >= 0:
@@ -474,7 +475,13 @@ class RelationshipWizard(QWizard):
         if self.child_field.findText(selected_child) >= 0:
             self.child_field.setCurrentText(selected_child)
         elif self.child_field.count():
-            self.child_field.setCurrentText(self.CREATE_NEW)
+            # For 1:1 the FK often has the parent PK's name, but is not
+            # itself the child PK (e.g. FinalResult.interview_evaluation_id).
+            suggested=self.parent_field.currentText()
+            if self.kind.currentData()=='1:1' and self.child_field.findText(suggested)>=0:
+                self.child_field.setCurrentText(suggested)
+            else:
+                self.child_field.setCurrentText(self.CREATE_NEW)
         self.parent_field.blockSignals(False)
         self.child_field.blockSignals(False)
         self.preselected_source_field = None
@@ -492,6 +499,10 @@ class RelationshipWizard(QWizard):
     def kind_changed(self, *args):
         if self.kind.currentData() == 'SELF':
             self.child_combo.setCurrentText(self.parent_combo.currentText())
+        if self.kind.currentData()=='1:1' and self.child_field.currentText()==self.CREATE_NEW:
+            suggested=self.parent_field.currentText()
+            if self.child_field.findText(suggested)>=0:
+                self.child_field.setCurrentText(suggested)
         self.sync_fields()
 
     def default_fk(self, *args):
@@ -501,13 +512,13 @@ class RelationshipWizard(QWizard):
         kind = self.kind.currentData()
         descriptions = {
             '1:N': 'Parent PK → Child FK. A child may reference an existing parent only; an optional FK may be NULL.',
-            '1:1': 'Shared primary key: Child PK is also FK to Parent PK. Child Identity must be OFF.',
+            '1:1': 'Parent PK → Child UNIQUE FK. Choose a separate existing/new FK and preserve the child PK, or choose a shared PK without IDENTITY. Duplicate non-NULL FK values are not permitted.',
             'N:M': 'Choose the PK on both endpoint tables. A real junction table with two FKs will be created.',
             'SELF': 'One table references its own PK through a different FK field (e.g. ManagerID). Roots may have NULL FK.'
         }
         fa_descriptions={
             '1:N':'کلید اصلی والد در جدول سمت چند به‌عنوان FK ذخیره می‌شود. می‌توانید کلید اصلی فرزند را مستقل یا ترکیبی انتخاب کنید.',
-            '1:1':'در کلید اصلی مشترک، PK فرزند هم‌زمان FK است؛ IDENTITY فرزند باید غیرفعال باشد.',
+            '1:1':'کلید اصلی والد به کلید خارجی یکتای فرزند متصل می‌شود. می‌توانید FK مستقل فعلی/جدید را انتخاب و PK فرزند را حفظ کنید، یا PK مشترک بدون IDENTITY را انتخاب کنید. مقادیر غیر NULL کلید خارجی نباید تکراری باشند.',
             'N:M':'یک جدول واسط واقعی با دو FK ساخته می‌شود. کلید اصلی آن ترکیبی یا مستقل همراه با قید یکتایی زوج FKهاست.',
             'SELF':'یک کلید خارجی به PK همان جدول اشاره می‌کند. برای رکورد ریشه، FK می‌تواند NULL باشد.'}
         self.intro.setText(fa_descriptions.get(kind,'') if self.lang=='fa' else descriptions.get(kind,''))
@@ -517,8 +528,9 @@ class RelationshipWizard(QWizard):
             self.child_combo.blockSignals(False)
             self.populate_fields()
             return
-        # When choosing 1:1 or N:M, child PK is the only meaningful target.
-        if kind in ('1:1', 'N:M'):
+        # N:M uses the PK on both endpoints. 1:1 also supports a
+        # separate UNIQUE FK and must NOT force the child's PK.
+        if kind == 'N:M':
             child = self.child_combo.currentText()
             if child:
                 try:
@@ -532,8 +544,8 @@ class RelationshipWizard(QWizard):
         new_fk = self.child_field.currentText() == self.CREATE_NEW
         for index, (label, control) in enumerate(self.form_rows):
             show = True
-            if index == 4: show = new_fk and kind in ('1:N','SELF')
-            if index == 5: show = kind == '1:N'
+            if index == 4: show = new_fk and kind in ('1:N','1:1','SELF')
+            if index == 5: show = kind in ('1:N','1:1')
             if index in (6,7): show = kind == 'N:M'
             if index == 8: show = kind == '1:N'
             label.setVisible(show)
@@ -541,10 +553,25 @@ class RelationshipWizard(QWizard):
         field = self.child_field.currentText()
         parent = self.parent_combo.currentText()
         child = self.child_combo.currentText()
+        # Never suggest that a shared PK or an existing NOT NULL constraint
+        # becomes optional. The migration preserves existing nullability.
+        fixed_required=False
+        if kind=='1:1' and child and not new_fk:
+            columns=self.db.columns(child)
+            chosen=next((c for c in columns if c['name']==field),None)
+            if chosen:
+                fixed_required=bool(chosen['notnull'] or
+                    (chosen['pk'] and len([c for c in columns if c['pk']])==1))
+        if fixed_required:self.required.setChecked(True)
+        self.required.setEnabled(not fixed_required)
         if kind == 'N:M':
             self.mapping_hint.setText(ui('The endpoints remain separate. A new junction table and both enforced FKs are generated.',self.lang))
         elif kind == 'SELF':
             self.mapping_hint.setText(f'{child}.{field if not new_fk else self.fk.text()} → {parent}.{self.parent_field.currentText()}')
+        elif kind=='1:1':
+            target=field if not new_fk else self.fk.text()
+            self.mapping_hint.setText(f'{parent}.{self.parent_field.currentText()} (PK) → {child}.{target} (UNIQUE FK)\n'
+                +ui('The child primary key and existing records will be preserved. Choose the actual FK column in the child table.',self.lang))
         else:
             self.mapping_hint.setText(f'{parent}.{self.parent_field.currentText()} (PK) → {child}.{field if not new_fk else self.fk.text()} (FK)')
 

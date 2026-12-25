@@ -8,7 +8,7 @@ os.environ.setdefault('QT_QPA_PLATFORM','offscreen')
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'src'))
 try:
     from PySide6.QtWidgets import QApplication
-    from app import MainWindow
+    from qt_test_support import MainWindow
     from dialogs import TableDesigner,RelationshipWizard,ScriptExportWizard,GridRowEditor
     from widgets import SQLEditor
     from core import LabDatabase, Column
@@ -118,31 +118,61 @@ class ColumnDragAndClosingSmoke(unittest.TestCase):
             wizard.close();db.close()
 
     def test_diagram_can_hide_restore_and_close_data_tabs(self):
-        from PySide6.QtCore import QPointF
+        from PySide6.QtCore import QPointF, Qt
+        from PySide6.QtTest import QTest
         app=QApplication.instance() or QApplication([])
         with tempfile.TemporaryDirectory() as folder:
             path=Path(folder)/'closing.db'
             db=LabDatabase(path)
-            db.create_table('Dept',[Column('DeptID','INT',True,True,True)])
-            db.create_table('Student',[Column('StudentID','INT',True,True,True),Column('DeptID','INT')])
-            db.close()
-            win=MainWindow();win.load_database(path)
-            diagram=win.diagram
-            self.assertTrue(callable(diagram.on_field_connect))
-            node=diagram.nodes['Student']
-            self.assertEqual(node.column_at(node.mapToScene(QPointF(25,90))),'DeptID')
-            self.assertTrue(node.close_hit(node.mapToScene(QPointF(245,20))))
-            diagram.hide_table('Student')
-            self.assertNotIn('Student',diagram.nodes)
-            self.assertIn('Student',win.db.tables())
-            win.refresh_all()
-            self.assertNotIn('Student',diagram.nodes)
-            diagram.show_table('Student')
-            self.assertIn('Student',diagram.nodes)
-            win.show_data('Student')
-            ix=win.tabs.indexOf(win.data_tabs['Student'])
-            self.assertGreaterEqual(ix,0)
-            win.close_data_tab(ix)
-            self.assertNotIn('Student',win.data_tabs)
-            self.assertIn('Student',win.db.tables())
-            win.close()
+            try:
+                db.create_table('Dept',[Column('DeptID','INT',True,True,True)])
+                db.create_table('Student',[
+                    Column('StudentID','INT',True,True,True),
+                    Column('DeptID','INT'),
+                    Column('Very_Long_Column_Name_Used_To_Verify_Dynamic_Table_Width','NVARCHAR(100)')])
+            finally:
+                db.close()
+            win=MainWindow()
+            try:
+                win.load_database(path)
+                win.activate_main_tab(win.diagram_page)
+                win.resize(1360,850)
+                win.show();app.processEvents()
+                diagram=win.diagram
+                self.assertTrue(callable(diagram.on_field_connect))
+                node=diagram.nodes['Student']
+                self.assertEqual(node.column_at(node.mapToScene(QPointF(25,90))),'DeptID')
+                # A fixed x=245 is NOT the hide control on a wide card.
+                self.assertGreater(node.rect().width(),254)
+                self.assertFalse(node.close_hit(node.mapToScene(QPointF(245,20))))
+                close_rect=node.close_rect()
+                self.assertTrue(close_rect.contains(node._close_tip.mapRectToParent(node._close_tip.boundingRect())))
+                scene_point=node.mapToScene(close_rect.center())
+                self.assertTrue(node.close_hit(scene_point))
+                self.assertFalse(node.close_hit(node.mapToScene(QPointF(20,20))))
+                # Test the real clickable marker, not a direct hide_table call.
+                diagram.zoom_actual()
+                diagram.centerOn(scene_point);app.processEvents()
+                click=diagram.mapFromScene(scene_point)
+                self.assertTrue(diagram.viewport().rect().contains(click))
+                self.assertIs(diagram.node_at(click),node)
+                QTest.mouseClick(diagram.viewport(),Qt.MouseButton.LeftButton,pos=click)
+                app.processEvents()
+                self.assertNotIn('Student',diagram.nodes)
+                self.assertIn('Student',win.db.tables())
+                win.refresh_all()
+                self.assertNotIn('Student',diagram.nodes)
+                diagram.show_table('Student')
+                self.assertIn('Student',diagram.nodes)
+                win.show_data('Student')
+                ix=win.tabs.indexOf(win.data_tabs['Student'])
+                self.assertGreaterEqual(ix,0)
+                win.close_data_tab(ix)
+                self.assertNotIn('Student',win.data_tabs)
+                self.assertIn('Student',win.db.tables())
+            finally:
+                # Windows cannot unlink an open SQLite DB. Close even if
+                # a test assertion fails, rather than masking the real error.
+                win.close()
+                app.processEvents()
+            self.assertIsNone(win.db)

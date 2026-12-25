@@ -1,5 +1,5 @@
 #define AppName "SQL Server Simulator"
-#define AppVersion "0.8.9"
+#define AppVersion "0.8.10"
 #define AppExe "SQLServerSimulator.exe"
 
 [Setup]
@@ -20,7 +20,7 @@ WizardSmallImageFile=assets\wizard_small.bmp
 SetupIconFile=assets\app.ico
 InfoBeforeFile=NOTICE_EN.txt
 OutputDir=installer_out
-OutputBaseFilename=SQL_Server_Simulator_Setup_v0.8.9
+OutputBaseFilename=SQL_Server_Simulator_Setup_v0.8.10
 Compression=lzma2
 SolidCompression=yes
 ArchitecturesAllowed=x64compatible
@@ -28,7 +28,7 @@ UninstallDisplayIcon={app}\{#AppExe}
 CloseApplications=yes
 VersionInfoDescription=Educational SQL Server Simulator - Ali Sayyadi
 VersionInfoCompany=Ali Sayyadi
-VersionInfoVersion=0.8.9
+VersionInfoVersion=0.8.10
 
 [Languages]
 Name: "english"; MessagesFile: "compiler:Default.isl"

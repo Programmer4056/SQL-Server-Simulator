@@ -162,6 +162,12 @@ def _check_source_schema(db: LabDatabase, table: str):
     if not row:
         raise LabError(f'Table {table} no longer exists.')
     source = row[0] or ''
+    # PRAGMA table_info hides generated columns, even when SQLite accepts
+    # SQL Server style "Column AS (...)" without a GENERATED keyword.
+    # Reject export instead of silently omitting the computed definition.
+    hidden = [c[1] for c in db.connection.execute(f'PRAGMA table_xinfo({brackets(table)})') if c[6] in (2,3)]
+    if hidden:
+        raise LabError(f'Table {table} has computed/generated column(s): {", ".join(hidden)}. Manual T-SQL conversion is required; script export was not performed.')
     generated = r'CHECK\s*\(\s*"[^"]+"\s+IS\s+NULL\s+OR\s+length\("[^"]+"\)\s*<=\s*\d+\s*\)'
     stripped = re.sub(generated, '', source, flags=re.I)
     if re.search(r'\b(CHECK|GENERATED|COLLATE|WITHOUT\s+ROWID)\b', stripped, re.I):
@@ -316,4 +322,7 @@ def export_script(db:LabDatabase, target:str|Path, tables:list[str], mode='both'
     if dest.suffix.lower()!='.sql':
         raise LabError('Export file must have the .sql extension.')
     dest.parent.mkdir(parents=True,exist_ok=True)
-    dest.write_text(script,encoding='utf-8-sig')
+    # Text-mode writes on Windows translate every LF into CRLF, including
+    # LF embedded inside a quoted database value. Encode explicitly and
+    # write bytes so every literal retains its original line endings.
+    dest.write_bytes(script.encode('utf-8-sig'))

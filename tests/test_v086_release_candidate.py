@@ -112,7 +112,7 @@ class DatabaseEntrySafetyTests(unittest.TestCase):
 
 class CreditsAndMessages(unittest.TestCase):
     def test_credits_in_both_languages_and_current_version(self):
-        self.assertEqual(APP_VERSION,'0.8.9')
+        self.assertEqual(APP_VERSION,'0.8.10')
         self.assertIn('ماهان پاکروان‌نسب',QA_LEAD_FA)
         self.assertIn('Mahan Pakravan-Nasab',QA_LEAD_EN)
         for lang,name in [('fa',QA_LEAD_FA),('en',QA_LEAD_EN)]:
@@ -127,7 +127,7 @@ class CreditsAndMessages(unittest.TestCase):
 try:
     from PySide6.QtWidgets import QApplication,QTableWidget
     from PySide6.QtCore import Qt
-    from app import MainWindow
+    from qt_test_support import MainWindow
     HAS_QT=True
 except ImportError:
     HAS_QT=False

@@ -126,7 +126,7 @@ GO''')
 try:
     from PySide6.QtWidgets import QApplication, QTreeWidgetItem
     from PySide6.QtCore import Qt
-    from app import MainWindow
+    from qt_test_support import MainWindow
     HAVE_QT = True
 except ImportError:
     HAVE_QT = False

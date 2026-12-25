@@ -2,10 +2,12 @@
 from __future__ import annotations
 import re
 import sys
+import math
 from pathlib import Path
-from PySide6.QtCore import Qt, QRect, QSize, QRegularExpression, QPointF, QRectF, QStringListModel, QEvent
+from PySide6.QtCore import Qt, QRect, QSize, QRegularExpression, QPointF, QRectF, QStringListModel, QEvent, QSizeF, QMarginsF
 from PySide6.QtGui import (QColor, QFont, QPainter, QPen, QBrush, QTextFormat,
-                           QSyntaxHighlighter, QTextCharFormat, QPainterPath, QPainterPathStroker, QTextCursor)
+                           QSyntaxHighlighter, QTextCharFormat, QPainterPath, QPainterPathStroker, QTextCursor,
+                           QFontMetricsF, QImage, QPdfWriter, QPageSize)
 from PySide6.QtWidgets import (QWidget, QPlainTextEdit, QTextEdit, QGraphicsView, QGraphicsScene,
     QGraphicsRectItem, QGraphicsPathItem, QGraphicsSimpleTextItem, QGraphicsItem,
     QFrame, QVBoxLayout, QHBoxLayout, QLabel, QPushButton, QMenu, QScrollArea, QSizePolicy, QCompleter, QLayout)
@@ -26,7 +28,7 @@ class LineNumberArea(QWidget):
         self.editor.paint_lines(event)
 
 class SQLHighlighter(QSyntaxHighlighter):
-    KW = re.compile(r'\b(SELECT|FROM|WHERE|CREATE|OR|ALTER|VIEW|PROCEDURE|PROC|FUNCTION|RETURNS|RETURN|EXEC|EXECUTE|BEGIN|END|GO|DECLARE|NOCOUNT|TABLE|DATABASE|PRIMARY|KEY|FOREIGN|REFERENCES|INSERT|INTO|VALUES|UPDATE|SET|DELETE|JOIN|INNER|LEFT|RIGHT|FULL|ON|AS|AND|OR|NOT|NULL|UNIQUE|ORDER|BY|GROUP|HAVING|LIMIT|ASC|DESC|DISTINCT|DROP|ALTER|ADD|INDEX|DEFAULT|AUTOINCREMENT|INTEGER|INT|TEXT|VARCHAR|DECIMAL|NUMERIC|REAL|DATE|DATETIME|CHECK|CASCADE|RESTRICT|BETWEEN|LIKE|IN|IS|COUNT|SUM|AVG|MIN|MAX)\b',re.I)
+    KW = re.compile(r'\b(SELECT|FROM|WHERE|CREATE|OR|ALTER|VIEW|PROCEDURE|PROC|FUNCTION|RETURNS|RETURN|EXEC|EXECUTE|BEGIN|END|GO|DECLARE|NOCOUNT|TOP|TABLE|DATABASE|PRIMARY|KEY|FOREIGN|REFERENCES|INSERT|INTO|VALUES|UPDATE|SET|DELETE|JOIN|INNER|LEFT|RIGHT|FULL|ON|AS|AND|OR|NOT|NULL|UNIQUE|ORDER|BY|GROUP|HAVING|LIMIT|ASC|DESC|DISTINCT|DROP|ALTER|ADD|INDEX|DEFAULT|AUTOINCREMENT|INTEGER|INT|TEXT|VARCHAR|DECIMAL|NUMERIC|REAL|DATE|DATETIME|CHECK|CASCADE|RESTRICT|BETWEEN|LIKE|IN|IS|COUNT|SUM|AVG|MIN|MAX)\b',re.I)
     STRING = re.compile(r"'(?:''|[^'])*'|\"(?:\"\"|[^\"])*\"")
     COMMENT = re.compile(r'--[^\n]*')
     NUMBER = re.compile(r'\b\d+(?:\.\d+)?\b')
@@ -56,7 +58,7 @@ class SQLEditor(QPlainTextEdit):
     DEFAULT_FONT=11
     KEYWORDS=(
         'SELECT','FROM','WHERE','JOIN','LEFT JOIN','INNER JOIN','RIGHT JOIN',
-        'ON','AS','GROUP BY','ORDER BY','HAVING','DISTINCT','COUNT','SUM','AVG',
+        'ON','AS','GROUP BY','ORDER BY','HAVING','DISTINCT','TOP','COUNT','SUM','AVG','MIN','MAX',
         'CREATE TABLE','CREATE VIEW','CREATE PROCEDURE','CREATE FUNCTION',
         'CREATE DATABASE','USE','GO','INSERT INTO','VALUES','UPDATE','SET',
         'DELETE FROM','ALTER TABLE','DROP TABLE','DROP VIEW','DROP PROCEDURE',
@@ -277,7 +279,23 @@ class TableNode(QGraphicsRectItem):
         self.colors=colors
         self.on_move=on_move
         cols=db.columns(name)
-        height=51+min(len(cols),18)*25+14
+        # Keep every column visible and reserve space for PK/FK/AI markers.
+        # Long names and datatypes must not overlap those markers.
+        face='Segoe UI' if sys.platform=='win32' else ('Arial' if sys.platform=='darwin' else 'DejaVu Sans')
+        heading_font=QFont(face,10,QFont.Weight.Bold)
+        column_font=QFont(face,9)
+        marker_font=QFont(face,7,QFont.Weight.Bold)
+        close_font=QFont(face,14,QFont.Weight.Bold)
+        # The hit target is in scene units, independent of desktop DPI.
+        close_font.setPixelSize(20)
+        close_width=max(37,math.ceil(QFontMetricsF(close_font).horizontalAdvance('×')+16))
+        strings=[f"{'◆' if c['pk'] else '◇'}  {c['name']}      {db.logical_type(name,c['name'])}" for c in cols]
+        text_width=max((QFontMetricsF(column_font).horizontalAdvance(t) for t in strings),default=0)
+        marker_width=QFontMetricsF(marker_font).horizontalAdvance('PK / FK / AI')
+        self._marker_x=max(170,math.ceil(12+text_width+18))
+        self.WIDTH=max(self.WIDTH,math.ceil(self._marker_x+marker_width+16),
+                       math.ceil(QFontMetricsF(heading_font).horizontalAdvance('▦  '+name)+close_width+24))
+        height=51+len(cols)*25+14
         super().__init__(0,0,self.WIDTH,height)
         self.setBrush(QBrush(QColor(colors['surface'])))
         self.setPen(QPen(QColor(colors['line']),1.5))
@@ -293,32 +311,29 @@ class TableNode(QGraphicsRectItem):
         header.setPen(QPen(QColor(colors['line']),0.6))
         ht=QGraphicsSimpleTextItem('▦  '+name,self)
         ht.setBrush(QBrush(QColor(colors['accent'])))
-        ht.setFont(QFont('Segoe UI' if sys.platform=='win32' else ('Arial' if sys.platform=='darwin' else 'DejaVu Sans'),10,QFont.Weight.Bold))
+        ht.setFont(heading_font)
         ht.setPos(12,12)
         closemark=QGraphicsSimpleTextItem('×',self)
         closemark.setBrush(QBrush(QColor(colors['muted'])))
-        closemark.setFont(QFont('Segoe UI' if sys.platform=='win32' else ('Arial' if sys.platform=='darwin' else 'DejaVu Sans'),14,QFont.Weight.Bold))
-        closemark.setPos(self.WIDTH-28,7)
+        closemark.setFont(close_font)
+        self._close_rect=QRectF(self.WIDTH-close_width,0,close_width,45)
+        closemark.setPos(self._close_rect.center()-closemark.boundingRect().center())
         self._close_tip=closemark
         fkcols={fk['from'].lower() for fk in db.foreign_keys(name)}
-        for i,c in enumerate(cols[:18]):
+        for i,c in enumerate(cols):
             tag=('PK' if c['pk'] else '')
             tag+=(' / FK' if c['name'].lower() in fkcols else '')
             tag+=(' / AI' if is_ai(db, name,c['name']) else '')
-            col_text=QGraphicsSimpleTextItem(f"{'◆' if c['pk'] else '◇'}  {c['name']}      {db.logical_type(name,c['name'])}" ,self)
-            col_text.setFont(QFont('Segoe UI' if sys.platform=='win32' else ('Arial' if sys.platform=='darwin' else 'DejaVu Sans'),9))
+            col_text=QGraphicsSimpleTextItem(strings[i],self)
+            col_text.setFont(column_font)
             col_text.setBrush(QBrush(QColor(colors['text'])))
             col_text.setPos(12,53+25*i)
             self._column_tips.append((col_text,c['name']))
             if tag:
                 marker=QGraphicsSimpleTextItem(tag,self)
                 marker.setBrush(QBrush(QColor(colors['accent'])))
-                marker.setFont(QFont('Segoe UI' if sys.platform=='win32' else ('Arial' if sys.platform=='darwin' else 'DejaVu Sans'),7,QFont.Weight.Bold))
-                marker.setPos(170,53+25*i)
-        if len(cols)>18:
-            rest=QGraphicsSimpleTextItem(f'+ {len(cols)-18} more...',self)
-            rest.setBrush(QBrush(QColor(colors['muted'])))
-            rest.setPos(12,height-18)
+                marker.setFont(marker_font)
+                marker.setPos(self._marker_x,53+25*i)
     def set_language(self,lang):
         self.setToolTip(self.name+'  |  '+ui('Drag a column onto another column to connect fields. Drag header to move. Click × to hide.',lang))
         if self._close_tip:
@@ -330,17 +345,20 @@ class TableNode(QGraphicsRectItem):
         local=self.mapFromScene(scene_point)
         row=int((local.y()-50)//25)
         columns=self.db.columns(self.name)
-        if 0<=row<min(18,len(columns)) and 50<=local.y()<50+25*min(18,len(columns)):
+        if 0<=row<len(columns) and 50<=local.y()<50+25*len(columns):
             return columns[row]['name']
         return None
     def column_y(self,name):
         columns=self.db.columns(self.name)
-        for i,c in enumerate(columns[:18]):
+        for i,c in enumerate(columns):
             if c['name'].casefold()==(name or '').casefold():return 64+25*i
         return self.rect().height()/2
+    def close_rect(self):
+        """Actual local hide-control hit area, after font-based width changes."""
+        return QRectF(self._close_rect)
+
     def close_hit(self,scene_point):
-        point=self.mapFromScene(scene_point)
-        return 0<=point.y()<=43 and self.WIDTH-37<=point.x()<=self.WIDTH
+        return self.close_rect().contains(self.mapFromScene(scene_point))
 
     def itemChange(self,change,value):
         if change==QGraphicsItem.GraphicsItemChange.ItemPositionHasChanged and self.scene():
@@ -772,8 +790,14 @@ class Diagram(QGraphicsView):
             node=TableNode(self.db,name,colors,self.update_edges)
             node.set_language(self.language)
             self.gscene.addItem(node)
-            x,y=old.get(name,((ix%3)*340,(ix//3)*305))
-            node.setPos(x,y);self.nodes[name]=node
+            self.nodes[name]=node
+        # Keep the existing saved manual arrangement. Space new tables to
+        # accommodate the actual largest card instead of assuming 254x305.
+        gap_x=max((node.rect().width()+86 for node in self.nodes.values()),default=340)
+        gap_y=max((node.rect().height()+80 for node in self.nodes.values()),default=305)
+        for ix,(name,node) in enumerate(self.nodes.items()):
+            x,y=old.get(name,((ix%3)*gap_x,(ix//3)*gap_y))
+            node.setPos(x,y)
         for link in self.db.links():
             if link['parent'] in self.nodes and link['child'] in self.nodes:
                 edge=Edge(self.gscene,self.nodes[link['parent']],self.nodes[link['child']],
@@ -796,7 +820,10 @@ class Diagram(QGraphicsView):
 
     def auto_layout(self):
         if not self.db:return {}
-        positions=auto_layout(list(self.nodes),self.db.links())
+        gap_x=max((node.rect().width()+86 for node in self.nodes.values()),default=340)
+        gap_y=max((node.rect().height()+80 for node in self.nodes.values()),default=320)
+        positions=auto_layout(list(self.nodes),self.db.links(),
+                              horizontal_gap=max(340,gap_x),vertical_gap=max(320,gap_y))
         for name,(x,y) in positions.items():
             node=self.nodes.get(name)
             if node is not None:
@@ -885,17 +912,50 @@ class Diagram(QGraphicsView):
         y=starty
         while y<rect.bottom():
             painter.drawLine(int(rect.left()),y,int(rect.right()),y);y+=grid
+    def _export_bounds(self):
+        if not self.nodes:raise ValueError('No tables are visible. Reopen tables first.')
+        # All visible objects in scene coordinates, including off-screen tables.
+        return self.gscene.itemsBoundingRect().adjusted(-35,-35,35,35)
+
+    def _render_diagram(self,painter,target,bounds):
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing,True)
+        painter.setRenderHint(QPainter.RenderHint.TextAntialiasing,True)
+        painter.fillRect(target,QColor(palette(self.theme)['bg']))
+        self.gscene.render(painter,target,bounds,Qt.AspectRatioMode.KeepAspectRatio)
+
     def export_png(self,path):
-        from PySide6.QtGui import QImage
-        from PySide6.QtCore import QRectF
-        bounds=self.gscene.itemsBoundingRect().adjusted(-35,-35,35,35)
-        w=max(800,int(bounds.width()*2));h=max(500,int(bounds.height()*2))
+        bounds=self._export_bounds()
+        # Independent of the on-screen zoom: double the actual scene dimensions.
+        scale=max(2.0,min(800/max(1,bounds.width()),500/max(1,bounds.height())))
+        w=math.ceil(bounds.width()*scale);h=math.ceil(bounds.height()*scale)
+        if w*h>90_000_000 or max(w,h)>32_000:
+            raise ValueError('Diagram is too large for a safe high-resolution PNG; export as vector PDF instead.')
         image=QImage(w,h,QImage.Format.Format_ARGB32)
-        image.fill(QColor(palette(self.theme)['bg']))
-        painter=QPainter(image);painter.setRenderHint(QPainter.RenderHint.Antialiasing,True)
-        self.gscene.render(painter,QRectF(0,0,w,h),bounds)
-        painter.end()
-        return image.save(path,'PNG')
+        if image.isNull():raise ValueError('Unable to allocate diagram image; export as PDF instead.')
+        painter=QPainter(image)
+        try:self._render_diagram(painter,QRectF(0,0,w,h),bounds)
+        finally:painter.end()
+        return image.save(str(path),'PNG')
+
+    def export_pdf(self,path):
+        bounds=self._export_bounds()
+        # Fit a custom single vector page to actual scene dimensions; a PDF
+        # remains readable when zoomed, unlike squeezing a big diagram onto A4.
+        mm_per_unit=25.4/96.0
+        scale=min(1.,4000./max(bounds.width()*mm_per_unit,bounds.height()*mm_per_unit))
+        writer=QPdfWriter(str(path))
+        writer.setResolution(96)
+        writer.setPageSize(QPageSize(QSizeF(bounds.width()*mm_per_unit*scale,
+                                          bounds.height()*mm_per_unit*scale),
+                                     QPageSize.Unit.Millimeter,'Database Diagram',
+                                     QPageSize.SizeMatchPolicy.ExactMatch))
+        writer.setPageMargins(QMarginsF(0,0,0,0))
+        writer.setTitle('Database Diagram')
+        painter=QPainter(writer)
+        if not painter.isActive():return False
+        try:self._render_diagram(painter,QRectF(0,0,writer.width(),writer.height()),bounds)
+        finally:painter.end()
+        return Path(path).is_file() and Path(path).stat().st_size>0
 
 class WelcomePanel(QWidget):
     """Welcome with room for every line and proper scrolling at small sizes."""

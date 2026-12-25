@@ -56,6 +56,8 @@ def col_type(value: str) -> str:
     value = (value or "").strip().upper()
     if not TYPE.fullmatch(value):
         raise LabError(f"Invalid data type: {value!r}")
+    if value.endswith('(MAX)') and value not in ('NVARCHAR(MAX)','VARCHAR(MAX)','VARBINARY(MAX)'):
+        raise LabError('MAX is permitted only for NVARCHAR, VARCHAR or VARBINARY in SQL Server.')
     precision = re.fullmatch(r'(?:DECIMAL|NUMERIC)\((\d+)(?:,\s*(\d+))?\)',value)
     if precision:
         p,scale=int(precision.group(1)),int(precision.group(2) or 0)
@@ -185,6 +187,8 @@ class LabDatabase:
         keys = [c for c in cols if c.primary]
         if not keys:
             raise LabError('Choose at least one primary key column.')
+        if any(col_type(c.type).endswith('(MAX)') for c in keys):
+            raise LabError('SQL Server does not allow MAX data types in a primary key.')
         autos = [c for c in cols if c.auto]
         integer_types = {'INTEGER','INT','BIGINT','SMALLINT','TINYINT'}
         if len(autos)>1 or any(not c.primary or col_type(c.type) not in integer_types for c in autos):
@@ -370,11 +374,14 @@ class LabDatabase:
         if (parent == child) != (kind == 'SELF'):
             raise LabError('Use Self-referencing (SELF) only when both fields belong to the same table.')
         if kind == '1:1':
-            cp = self.primary_key(child)
-            if child_field.casefold() != cp['name'].casefold():
-                raise LabError('Shared-key 1:1 requires the child field to be its own primary key.')
-            if self.identity_settings(child) and self.identity_settings(child)['column_name'].casefold() == child_field.casefold():
-                raise LabError('Shared-key 1:1 child PK/FK cannot auto-generate its identity. Turn off Identity in Design Table.')
+            # Both shared primary keys and independent UNIQUE foreign keys
+            # represent one-to-one cardinality. Never reassign child key values.
+            identity=self.identity_settings(child)
+            if identity and identity['column_name'].casefold()==child_field.casefold():
+                raise LabError('A one-to-one FK cannot auto-generate its identity. Select a separate FK. Turn off Identity in Design Table for a shared PK.')
+            child_pks=[c for c in self.columns(child) if c['pk']]
+            if len(child_pks)==1 and child_pks[0]['name'].casefold()==child_field.casefold():
+                required=True
         else:
             if child_field.casefold() == parent_field.casefold() and parent == child:
                 raise LabError('A hierarchy needs a separate FK field, not a PK referencing itself.')
@@ -388,6 +395,10 @@ class LabDatabase:
                 raise LabError(f'Data type mismatch: {parent}.{pk["name"]} ({pt}) and {child}.{existing["name"]} ({ct}).')
             if any(f['from'].casefold() == child_field.casefold() for f in self.foreign_keys(child)):
                 raise LabError(f'{child}.{child_field} is already used as a foreign key.')
+            if kind=='1:1':
+                from one_to_one_migration import duplicate_nonnull_field,parent_key_collation
+                if duplicate_nonnull_field(self,child,existing['name'],parent_key_collation(self,parent,pk['name'])):
+                    raise LabError(f'Cannot create a one-to-one relationship: duplicate non-NULL values in {child}.{existing["name"]}. Choose a unique FK or correct duplicates yourself. No records changed.')
             # NULL FKs are legal when optional. A required FK must be fully populated.
             if required and self.connection.execute(
                 f'SELECT 1 FROM {q(child)} WHERE {q(child_field)} IS NULL LIMIT 1').fetchone():
@@ -409,7 +420,7 @@ class LabDatabase:
             raise LabError('A composite child key is only available for a 1:N relationship.')
         self.validate_field_link(parent,parent_field,child,child_field,kind,required or composite_child_pk)
         if kind == '1:1':
-            return self.one_to_one(parent,child)
+            return self.one_to_one(parent,child,child_field,required=required)
         if kind == 'SELF':
             return self.self_reference(parent,child_field,required)
         if kind == 'N:M':
@@ -461,14 +472,23 @@ class LabDatabase:
         self.connection.commit()
         return f'{parent}.{pk["name"]} (1) → {child}.{fk_col} (N)'
 
-    def one_to_one(self, parent: str, child: str):
+    def is_unique_field(self, table: str, field: str) -> bool:
+        from one_to_one_migration import has_unique_field
+        return has_unique_field(self,table,field)
+
+    def one_to_one(self, parent: str, child: str, fk_col: str|None=None, *, required: bool=True):
         parent, child = identifier(parent), identifier(child)
-        child_pk = self.primary_key(child)
-        self._add_fk_to_existing(parent, child, child_pk['name'], required=True, one_to_one=True)
-        self.connection.execute('INSERT INTO __lab_relationships(kind,parent,child,fk_column,bridge) VALUES(?,?,?,?,?)',
-                                ('1:1', parent, child, child_pk['name'], ''))
-        self.connection.commit()
-        return f'{parent} (PK) ↔ {child} (PK/FK)'
+        parent_pk=self.primary_key(parent)['name']
+        if fk_col is None:
+            # Backward-compatible default: explicit shared PK.
+            fk_col=self.primary_key(child)['name']
+        fk_col=identifier(fk_col)
+        keys=[c for c in self.columns(child) if c['pk']]
+        shared=len(keys)==1 and keys[0]['name'].casefold()==fk_col.casefold()
+        required=bool(required or shared)
+        self.validate_field_link(parent,parent_pk,child,fk_col,'1:1',required)
+        from one_to_one_migration import add_one_to_one_fk
+        return add_one_to_one_fk(self,parent,child,fk_col,required=required)
 
     def many_to_many(self, left: str, right: str, bridge: str, strategy: str = 'composite'):
         left, right, bridge = identifier(left), identifier(right), identifier(bridge)
@@ -785,8 +805,21 @@ class LabDatabase:
                 if parent not in self.tables():
                     continue
                 cols = [r['from'] for r in group]
+                # A real UNIQUE FK (including a shared single-column PK)
+                # gives 1:1 cardinality; do not infer from metadata alone.
+                unique_fk=False
+                if len(cols)==1 and parent!=child:
+                    from one_to_one_migration import has_unique_field,parent_key_collation
+                    try:
+                        referenced=group[0]['to'] or self.primary_key(parent)['name']
+                        unique_fk=has_unique_field(self,child,cols[0],
+                                     collation=parent_key_collation(self,parent,referenced))
+                    except LabError:
+                        # Unsupported custom collations are not silently
+                        # classified as one-to-one.
+                        unique_fk=False
                 shared = len(cols) == 1 and cpk == set(cols)
-                kind = 'SELF' if parent == child and not shared else ('1:1' if shared else '1:N')
+                kind = ('SELF' if not shared else '1:1') if parent == child else ('1:1' if unique_fk else '1:N')
                 links.append({'parent': parent, 'child': child, 'kind': kind,
                               'fk': ', '.join(cols), 'fk_id': int(group[0]['id']),
                               'parent_field':group[0]['to'],'child_field':group[0]['from']})

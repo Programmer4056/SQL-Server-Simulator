@@ -48,7 +48,7 @@ jobs:
         shell: cmd
         run: >
           python -m PyInstaller --noconfirm --clean --windowed --onefile --noupx
-          --name SQLServerSimulator_Offline_v0.8.9 --exclude-module tkinter
+          --name SQLServerSimulator_Offline_v0.8.10 --exclude-module tkinter
           --icon "%CD%\assets\app.ico" --add-data "%CD%\assets;assets"
           --distpath dist_offline --workpath build_offline --specpath build_offline src\main.py
       - name: Build Windows Setup when Inno Setup exists
@@ -58,7 +58,7 @@ jobs:
           if (Test-Path $iscc) { & $iscc installer.iss } else { Write-Warning 'Inno Setup 6 is not present; standalone EXE will still be uploaded.' }
       - uses: actions/upload-artifact@v4
         with:
-          name: SQLServerSimulator-v0.8.9-Windows-x64
+          name: SQLServerSimulator-v0.8.10-Windows-x64
           if-no-files-found: error
           path: |
             dist/SQLServerSimulator/**
@@ -81,11 +81,11 @@ jobs:
         run: bash build_linux.sh
       - uses: actions/upload-artifact@v4
         with:
-          name: SQLServerSimulator-v0.8.9-Linux-x64
+          name: SQLServerSimulator-v0.8.10-Linux-x64
           if-no-files-found: error
           path: |
-            release/SQL_Server_Simulator_v0.8.9_Linux_*.tar.gz
-            release/SQL_Server_Simulator_v0.8.9_Linux_*.deb
+            release/SQL_Server_Simulator_v0.8.10_Linux_*.tar.gz
+            release/SQL_Server_Simulator_v0.8.10_Linux_*.deb
 
   macos:
     name: macOS ${{ matrix.arch }}
@@ -107,8 +107,8 @@ jobs:
         run: bash build_macos.sh
       - uses: actions/upload-artifact@v4
         with:
-          name: SQLServerSimulator-v0.8.9-macOS-${{ matrix.arch }}
+          name: SQLServerSimulator-v0.8.10-macOS-${{ matrix.arch }}
           if-no-files-found: error
           path: |
-            release/SQL_Server_Simulator_v0.8.9_macOS_*.zip
-            release/SQL_Server_Simulator_v0.8.9_macOS_*.dmg
+            release/SQL_Server_Simulator_v0.8.10_macOS_*.zip
+            release/SQL_Server_Simulator_v0.8.10_macOS_*.dmg

@@ -184,6 +184,10 @@ UI_FA = {
     'Surrogate IDENTITY key + unique FK pair':'کلید اصلی مستقل IDENTITY با یکتایی زوج کلید خارجی',
     'One-to-many  (1:N)':'یک‌به‌چند (۱:N)',
     'One-to-one  (1:1 / shared primary key)':'یک‌به‌یک (۱:۱ / کلید اصلی مشترک)',
+    'One-to-one  (1:1 / shared PK or UNIQUE FK)':'یک‌به‌یک (۱:۱ / کلید اصلی مشترک یا کلید خارجی یکتا)',
+    'Referencing / child table:':'جدول فرزند / دارنده کلید خارجی:',
+    'The child primary key and existing records will be preserved. Choose the actual FK column in the child table.':'کلید اصلی فرزند و رکوردهای موجود حفظ می‌شوند؛ ستون واقعی کلید خارجی را در جدول فرزند انتخاب کنید.',
+
     'Many-to-many  (N:M / junction table)':'چندبه‌چند (N:M / جدول واسط)',
     'Self-referencing  (1:N / hierarchy)':'بازگشتی (۱:N / سلسله‌مراتبی)',
     'Create Relationship':'ایجاد ارتباط',
@@ -225,6 +229,9 @@ UI_FA = {
 }
 
 ERROR_FA = [
+    (r'one-to-one.*duplicate non-NULL|duplicate non-NULL values', 'برای ارتباط یک‌به‌یک، کلید خارجی باید یکتا باشد. مقادیر تکراری غیر NULL را بررسی کنید؛ هیچ رکوردی تغییر نکرده است.'),
+    (r'one-to-one FK cannot auto-generate', 'برای ارتباط یک‌به‌یک، یک کلید خارجی مستقل انتخاب کنید یا IDENTITY کلید اصلی مشترک را غیرفعال کنید.'),
+    (r'one-to-one relationship not saved.*no records changed', 'ارتباط یک‌به‌یک ثبت نشد. رکوردها و ساختار قبلی حفظ شدند؛ جزئیات فنی را بررسی کنید.'),
     (r'foreign key constraint|referential integrity|matching parent|orphan', 'جامعیت ارجاعی رعایت نشده است؛ مقدار کلید خارجی باید در کلید مرجع جدول والد وجود داشته باشد.'),
     (r'unique constraint failed|duplicate|already exists', 'مقدار تکراری است یا این شیء قبلاً وجود دارد؛ کلید اصلی و قید یکتایی را بررسی کنید.'),
     (r'not null constraint failed|required.*null|cannot be null|required field', 'برای فیلد الزامی نمی‌توان مقدار NULL ثبت کرد.'),

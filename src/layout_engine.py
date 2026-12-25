@@ -49,7 +49,7 @@ def auto_layout(table_names, relationships, *, horizontal_gap=340, vertical_gap=
             group=sorted(levels[level],key=lambda n:(-len(adj[n]),n.casefold()))
             count=len(group)
             # Uniform radial spacing protects the minimum 254x... card footprint.
-            radius=max(prior_radius + max(horizontal_gap,vertical_gap,620),count*185)
+            radius=max(prior_radius + max(horizontal_gap,vertical_gap,620),count*max(185,max(horizontal_gap,vertical_gap)/2.0))
             start=-pi/2
             for i,name in enumerate(group):
                 angle=start+(2*pi*i/count)

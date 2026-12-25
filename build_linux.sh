@@ -14,7 +14,7 @@ cp -f README.md README_EN.md README_FA.md LICENSE_NOTICES.txt dist/SQLServerSimu
 install -m 0644 assets/app.png dist/SQLServerSimulator/app.png
 cp linux/SQLServerSimulator.desktop dist/SQLServerSimulator/
 install -m 0755 linux/run.sh dist/SQLServerSimulator/run.sh
-tar -czf release/SQL_Server_Simulator_v0.8.9_Linux_$(uname -m).tar.gz -C dist SQLServerSimulator
+tar -czf release/SQL_Server_Simulator_v0.8.10_Linux_$(uname -m).tar.gz -C dist SQLServerSimulator
 # Debian/Ubuntu native package when dpkg-deb is available.
 if command -v dpkg-deb >/dev/null 2>&1; then
   DEBROOT=build/deb-root
@@ -34,7 +34,7 @@ SH
   chmod 0755 "$DEBROOT/usr/bin/sql-server-simulator"
   cat > "$DEBROOT/DEBIAN/control" <<EOF
 Package: sql-server-simulator
-Version: 0.8.9
+Version: 0.8.10
 Section: education
 Priority: optional
 Architecture: $(dpkg --print-architecture)
@@ -42,7 +42,7 @@ Maintainer: Ali Sayyadi <Ali.sayyadi200@gmail.com>
 Description: Educational SQL Server-inspired database simulator
  Native PySide6 desktop application for practicing PK, FK, ERD and SQLite.
 EOF
-  dpkg-deb --build "$DEBROOT" "release/SQL_Server_Simulator_v0.8.9_Linux_$(dpkg --print-architecture).deb"
+  dpkg-deb --build "$DEBROOT" "release/SQL_Server_Simulator_v0.8.10_Linux_$(dpkg --print-architecture).deb"
 fi
 echo 'Linux outputs: release/*.tar.gz and, on Debian/Ubuntu, release/*.deb'
 

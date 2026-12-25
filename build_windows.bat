@@ -4,7 +4,7 @@ cd /d "%~dp0"
 chcp 65001 >nul
 
 echo ==================================================
-echo  SQL Server Simulator 0.8.9 - Windows Builder FIX
+echo  SQL Server Simulator 0.8.10 - Windows Builder FIX
 echo  Designed and developed by Ali Sayyadi
 echo ==================================================
 echo.
@@ -72,7 +72,7 @@ if not exist "%ISCC%" (
 if errorlevel 1 goto failed
 
 echo.
-echo [SUCCESS] installer_out\SQL_Server_Simulator_Setup_v0.8.9.exe
+echo [SUCCESS] installer_out\SQL_Server_Simulator_Setup_v0.8.10.exe
 pause
 exit /b 0
 

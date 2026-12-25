@@ -4,7 +4,7 @@ cd /d "%~dp0"
 chcp 65001 >nul
 
 echo ================================================================
-echo   SQL Server Simulator 0.8.9 - Portable Offline Windows Builder
+echo   SQL Server Simulator 0.8.10 - Portable Offline Windows Builder
 echo   Designed and developed by Ali Sayyadi
 echo ================================================================
 echo.
@@ -28,16 +28,16 @@ set "QT_QPA_PLATFORM="
 
 echo [2/3] Building a SINGLE self-contained EXE for Windows x64...
 "%VENV_PY%" -m PyInstaller --noconfirm --clean --onefile --windowed --noupx ^
- --name SQLServerSimulator_Offline_v0.8.9 --exclude-module tkinter ^
+ --name SQLServerSimulator_Offline_v0.8.10 --exclude-module tkinter ^
  --icon "%CD%\assets\app.ico" --add-data "%CD%\assets;assets" ^
  --distpath dist_offline --workpath build_offline --specpath build_offline ^
  src\main.py
 if errorlevel 1 goto failed
 
-if not exist "dist_offline\SQLServerSimulator_Offline_v0.8.9.exe" goto failed
+if not exist "dist_offline\SQLServerSimulator_Offline_v0.8.10.exe" goto failed
 
 echo [3/3] Completed. This file is for OFFLINE student use:
-echo   dist_offline\SQLServerSimulator_Offline_v0.8.9.exe
+echo   dist_offline\SQLServerSimulator_Offline_v0.8.10.exe
 echo The student needs neither Python nor pip nor SQL Server.
 echo Test the EXE on a clean, offline Windows machine before releasing it.
 echo.

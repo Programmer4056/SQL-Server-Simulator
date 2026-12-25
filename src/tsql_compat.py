@@ -11,6 +11,7 @@ from pathlib import Path
 import re
 import sqlite3
 from core import LabDatabase, LabError, Column, col_type, identifier
+from tsql_select import translate_select_top
 from tsql_modules import (create_module, execute_procedure, drop_module,
                           _MODULE_HEAD, _replace_names_and_nstrings)
 
@@ -98,6 +99,14 @@ def comma_parts(s):
     return parts
 
 
+def _has_max_column_type(sql):
+    # Detect a type declaration, not a MAX() aggregate, comment or literal.
+    match=re.fullmatch(rf'CREATE\s+TABLE\s+{_SQLNAME}\s*\((.*)\)\s*;?',sql.strip(),re.I|re.S)
+    if not match:return False
+    return any(re.match(rf'^({_NAME})\s+\[?[A-Z]+\]?\s*\(\s*MAX\s*\)',definition,re.I)
+               for definition in comma_parts(match.group(2)))
+
+
 def _create_table_tsql(db,sql):
     """Subset: column type, NULL/NOT NULL, IDENTITY(seed,increment), single PK."""
     m=re.fullmatch(rf'CREATE\s+TABLE\s+{_SQLNAME}\s*\((.*)\)\s*;?',sql.strip(),re.I|re.S)
@@ -105,6 +114,8 @@ def _create_table_tsql(db,sql):
     name=unquote(m.group(1));definitions=comma_parts(m.group(2))
     primary=[];columns=[]
     for definition in definitions:
+        if re.match(rf'^({_NAME})\s+AS\s*\(',definition,re.I):
+            raise LabError('Computed columns are not supported by this T-SQL table translator. Use a SELECT expression or View.')
         p=re.match(r'^(?:CONSTRAINT\s+'+_NAME+r'\s+)?PRIMARY\s+KEY\s*\((.*?)\)\s*$',definition,re.I|re.S)
         if p:
             primary=[unquote(c.strip()) for c in comma_parts(p.group(1))]
@@ -186,6 +197,8 @@ def run_script(database:LabDatabase|None,script:str,project_dir:str|Path)->Batch
     base.mkdir(parents=True,exist_ok=True)
     db=database;names=[];rows=[];messages=[]
     opened=[]
+    made_database=False
+    pending_master=False
     def checked_path(value):
         return base/(unquote(value)+'.db')
     try:
@@ -204,12 +217,25 @@ def run_script(database:LabDatabase|None,script:str,project_dir:str|Path)->Batch
                 if not sql or re.fullmatch(r'(?:--[^\n]*(?:\n|$)|\s+)*',sql):continue
                 create_db=re.fullmatch(rf'CREATE\s+DATABASE\s+({_NAME})',sql,re.I)
                 use_db=re.fullmatch(rf'USE\s+({_NAME})',sql,re.I)
+                # These common SSMS session flags do not change the local
+                # SQLite connection. Never accept arbitrary SET or server DDL.
+                if re.fullmatch(r'SET\s+(?:ANSI_NULLS|QUOTED_IDENTIFIER|ANSI_PADDING|NOCOUNT|ANSI_WARNINGS|ARITHABORT|CONCAT_NULL_YIELDS_NULL|NUMERIC_ROUNDABORT|XACT_ABORT)\s+(?:ON|OFF)',sql,re.I):
+                    continue
+                if use_db and unquote(use_db.group(1)).casefold()=='master':
+                    pending_master=True
+                    continue
                 if create_db:
+                    if unquote(create_db.group(1)).casefold() in ('master','model','msdb','tempdb'):
+                        raise LabError('SQL Server system databases cannot be created here.')
                     path=checked_path(create_db.group(1))
                     if path.exists():raise LabError(f'Database {path.stem} already exists at {path}.')
                     newdb=LabDatabase(path);newdb.close()
+                    made_database=True
                     messages.append(f'Created local educational database {path.name}. (SQLite file, not a SQL Server instance)')
                 elif use_db:
+                    if pending_master and not made_database:
+                        raise LabError('USE master can only introduce creation of a new local database in this simulator.')
+                    pending_master=False
                     path=checked_path(use_db.group(1))
                     if not path.is_file():raise LabError(f'Database {path.stem} not found in {base}. CREATE DATABASE first.')
                     if db is None or db.path!=path:
@@ -219,6 +245,8 @@ def run_script(database:LabDatabase|None,script:str,project_dir:str|Path)->Batch
                     messages.append(f'Active local database: {path.stem}.')
                     names=[];rows=[]
                 else:
+                    if pending_master:
+                        raise LabError('SQL Server master is not a local database. Use CREATE DATABASE and then USE your new database.')
                     if db is None:raise LabError('No active database. Run CREATE DATABASE and USE, or open one from File.')
                     user=re.fullmatch(rf'CREATE\s+USER\s+({_NAME})(?:\s+WITHOUT\s+LOGIN)?',sql,re.I)
                     permission=re.fullmatch(rf'(GRANT|DENY)\s+([A-Z,\s]+)\s+ON\s+{_SQLNAME}\s+TO\s+({_NAME})',sql,re.I)
@@ -266,7 +294,12 @@ def run_script(database:LabDatabase|None,script:str,project_dir:str|Path)->Batch
                             raise LabError('Unsupported ALTER TABLE foreign key syntax. Single-column, non-cascading FK to a PRIMARY KEY is supported.')
                         messages.append(message)
                         names=[];rows=[]
-                    elif re.match(r'^\s*CREATE\s+TABLE\b',sql,re.I) and ('IDENTITY(' in sql.upper() or '[DBO].' in sql.upper() or 'DBO.' in sql.upper()):
+                    elif re.match(r'^\s*CREATE\s+TABLE\b',sql,re.I) and (
+                            'IDENTITY(' in sql.upper() or '[DBO].' in sql.upper()
+                            or 'DBO.' in sql.upper() or _has_max_column_type(sql)):
+                        # SQL Server MAX in a column declaration is not SQLite
+                        # syntax; route even an unqualified CREATE TABLE through
+                        # the logical-type translator (TEXT/BLOB storage).
                         message=_create_table_tsql(db,sql)
                         if message is None:raise LabError('Unsupported SQL Server CREATE TABLE syntax; use Table Designer.')
                         names=[];rows=[];messages.append(message)
@@ -274,9 +307,11 @@ def run_script(database:LabDatabase|None,script:str,project_dir:str|Path)->Batch
                         # Reject unsupported security/server commands explicitly.
                         if re.match(r'^(?:CREATE\s+LOGIN|ALTER\s+USER|EXECUTE\s+AS|REVOKE|BACKUP\s+DATABASE)\b',sql,re.I):
                             raise LabError('This SQL Server server/security command is not implemented. No changes were made for this statement.')
-                        translated=_replace_names_and_nstrings(statement)
+                        translated=translate_select_top(_replace_names_and_nstrings(statement))
                         names,rows,message=db.execute(translated)
                         messages.append(message)
+        if pending_master:
+            raise LabError('Missing USE for the new local database; SQL Server master is not supported.')
     except Exception:
         for extra in opened:
             extra.close()

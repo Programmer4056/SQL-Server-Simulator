@@ -58,7 +58,7 @@ jobs:
       - name: Upload Windows build
         uses: actions/upload-artifact@v4
         with:
-          name: SQL-Server-Simulator-v0.6.1-Windows
+          name: SQL-Server-Simulator-v0.8.10-Windows
           path: |
             installer_out/*.exe
             dist/SQLServerSimulator/**

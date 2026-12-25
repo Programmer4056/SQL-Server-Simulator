@@ -10,7 +10,7 @@ from core import LabError
 MAX_SCRIPT_BYTES = 10 * 1024 * 1024
 
 
-def read_sql_script(path: str | Path, max_bytes: int = MAX_SCRIPT_BYTES) -> str:
+def read_sql_script(path: str | Path, max_bytes: int = MAX_SCRIPT_BYTES, *, allow_empty: bool = False) -> str:
     path = Path(path)
     if path.suffix.lower() not in ('.sql', '.txt'):
         raise LabError('Choose a .sql or .txt script file.')
@@ -29,6 +29,6 @@ def read_sql_script(path: str | Path, max_bytes: int = MAX_SCRIPT_BYTES) -> str:
         raise LabError('Unsupported encoding. Save the script as UTF-8 or UTF-16.') from exc
     if '\x00' in text:
         raise LabError('This file is not a plain-text SQL script.')
-    if not text.strip():
+    if not text.strip() and not allow_empty:
         raise LabError('The selected SQL script is empty.')
     return text

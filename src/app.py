@@ -9,17 +9,18 @@ import platform
 from pathlib import Path
 from urllib.parse import urlencode
 import webbrowser
-from PySide6.QtCore import Qt,QSettings,QTimer,QSize,QPointF
+from PySide6.QtCore import Qt,QSettings,QTimer,QSize,QPointF,QSaveFile,QIODevice
 from PySide6.QtGui import QAction, QShortcut, QFont,QFontDatabase,QIcon,QKeySequence,QColor,QPixmap,QPainter,QPen,QPolygonF,QTextOption
 from PySide6.QtWidgets import (QApplication,QMainWindow,QTabWidget,QDockWidget,QTreeWidget,
     QTreeWidgetItem,QTextEdit,QToolBar,QComboBox,QLabel,QWidget,QVBoxLayout,QHBoxLayout,
     QPushButton,QMessageBox,QFileDialog,QSplitter,QTableWidget,QTableWidgetItem,
-    QHeaderView,QAbstractItemView,QStyle,QFrame,QMenu,QTabBar,QScrollArea,QSizePolicy)
+    QHeaderView,QAbstractItemView,QStyle,QFrame,QMenu,QTabBar,QScrollArea,QSizePolicy,QDialog,QDialogButtonBox)
 from core import LabDatabase, LabError
 from tsql_compat import run_script
 from sql_script_loader import read_sql_script
+from script_restore import is_simulator_restore_script, suggest_restore_name, restore_simulator_script
 from tsql_modules import list_modules, views, drop_module
-from model_ext import get_rows,is_identity,editable_records,delete_record
+from model_ext import get_rows,is_identity,editable_records,delete_records
 from widgets import SQLEditor,Diagram,WelcomePanel
 from dialogs import NewDatabaseWizard,TableDesigner,RelationshipWizard,DataEntryDialog,GridRowEditor,ScriptExportWizard,LanguageChoice,RecordEditDialog,error,info
 from i18n import tr
@@ -27,6 +28,7 @@ from version_info import APP_VERSION, REPORT_EMAIL
 from locale_support import ui, error_summary
 from qt_localized import LocalizedMessageBox as QMessageBox
 from grid_edit import cell_value
+from record_grid import RecordGrid
 from model_ext import update_record
 from style import make_qss,palette,apply_palette
 
@@ -87,9 +89,11 @@ class ClearDockTitleBar(QWidget):
 
 
 class MainWindow(QMainWindow):
-    def __init__(self):
+    def __init__(self, settings=None):
         super().__init__()
-        self.prefs=QSettings('Ali Sayyadi','SQL Server Simulator')
+        # Dependency injection allows isolated preference fixtures. Normal
+        # launches retain the user's native Windows/macOS/Linux settings.
+        self.prefs=settings if settings is not None else QSettings('Ali Sayyadi','SQL Server Simulator')
         self.lang=self.prefs.value('language','en')
         if self.lang not in ('fa','en'):self.lang='en'
         self.theme=self.prefs.value('theme','dark')
@@ -184,18 +188,34 @@ class MainWindow(QMainWindow):
         self.query_page=QWidget()
         qlayout=QVBoxLayout(self.query_page)
         qlayout.setContentsMargins(0,0,0,0)
-        self.editor=SQLEditor(self.theme)
+        self._query_serial=0
+        self._query_outputs={}
+        self.query_tabs=QTabWidget()
+        self.query_tabs.setObjectName("queryDocumentTabs")
+        self.query_tabs.setDocumentMode(True)
+        self.query_tabs.setMovable(True)
+        self.query_tabs.setTabsClosable(True)
+        # SQL text, file path, undo history, and output belong to each editor.
+        self.editor=None
         query_controls=QHBoxLayout()
         query_controls.setContentsMargins(8,5,8,3)
         query_controls.setSpacing(7)
         self.query_hint_label=QLabel(ui('SQL Editor  ·  IntelliSense: Ctrl+Space',self.lang))
-        query_controls.addWidget(self.query_hint_label)
+        self.new_query_button=QPushButton(self.text('new_query'))
+        self.new_query_button.setObjectName('newQueryButton')
+        self.new_query_button.clicked.connect(self.new_query)
+        self.save_query_button=QPushButton(self.text('save_query'))
+        self.save_query_button.setObjectName('saveQueryButton')
+        self.save_query_button.clicked.connect(self.save_query)
+        self.query_hint_label.setSizePolicy(QSizePolicy.Policy.Ignored,QSizePolicy.Policy.Preferred)
+        self.query_hint_label.setToolTip(self.query_hint_label.text())
+        query_controls.addWidget(self.query_hint_label,1)
         query_controls.addStretch(1)
         self.query_zoom_out_button=QPushButton('−')
         self.query_zoom_out_button.setObjectName('queryZoomOutButton')
         self.query_zoom_out_button.setToolTip('Decrease SQL editor font (Ctrl+-)')
         self.query_zoom_out_button.setMinimumWidth(40)
-        self.query_zoom_out_button.clicked.connect(self.editor.zoom_out_text)
+        self.query_zoom_out_button.clicked.connect(lambda checked=False:self.editor.zoom_out_text())
         query_controls.addWidget(self.query_zoom_out_button)
         self.query_zoom_percent=QLabel('100%')
         self.query_zoom_percent.setObjectName('queryZoomPercent')
@@ -206,28 +226,35 @@ class MainWindow(QMainWindow):
         self.query_zoom_in_button.setObjectName('queryZoomInButton')
         self.query_zoom_in_button.setToolTip('Increase SQL editor font (Ctrl++ or Ctrl+=)')
         self.query_zoom_in_button.setMinimumWidth(40)
-        self.query_zoom_in_button.clicked.connect(self.editor.zoom_in_text)
+        self.query_zoom_in_button.clicked.connect(lambda checked=False:self.editor.zoom_in_text())
         query_controls.addWidget(self.query_zoom_in_button)
         self.query_zoom_reset_button=QPushButton('100%')
         self.query_zoom_reset_button.setObjectName('queryZoomResetButton')
         self.query_zoom_reset_button.setToolTip('Reset SQL font size (Ctrl+0)')
-        self.query_zoom_reset_button.clicked.connect(self.editor.zoom_reset_text)
+        self.query_zoom_reset_button.clicked.connect(lambda checked=False:self.editor.zoom_reset_text())
         query_controls.addWidget(self.query_zoom_reset_button)
-        self.editor.on_zoom_changed=self.update_query_zoom_label
-        self.editor.set_zoom(int(self.prefs.value('editor/font_size',11)))
-        self.update_query_zoom_label(self.editor.font_point_size)
         qlayout.addLayout(query_controls)
         self._query_shortcuts=[]
-        for sequence,handler in (('Ctrl++',self.editor.zoom_in_text),
-                                 ('Ctrl+=',self.editor.zoom_in_text),
-                                 ('Ctrl+-',self.editor.zoom_out_text),
-                                 ('Ctrl+0',self.editor.zoom_reset_text)):
+        for sequence,method in (('Ctrl++','zoom_in_text'),
+                                 ('Ctrl+=','zoom_in_text'),
+                                 ('Ctrl+-','zoom_out_text'),
+                                 ('Ctrl+0','zoom_reset_text')):
             shortcut=QShortcut(QKeySequence(sequence),self.query_page)
             shortcut.setContext(Qt.ShortcutContext.WidgetWithChildrenShortcut)
-            shortcut.activated.connect(handler)
+            shortcut.activated.connect(lambda m=method:getattr(self.editor,m)())
             self._query_shortcuts.append(shortcut)
-        self.editor.setPlainText('-- '+self.text('tip')+'\n\n-- '+self.text('try_sql')+'\n')
-        qlayout.addWidget(self.editor)
+        self.query_context_label=QLabel()
+        self.query_context_label.setObjectName('activeQueryDatabaseLabel')
+        self.query_context_label.setTextFormat(Qt.TextFormat.PlainText)
+        self.query_context_label.setWordWrap(True)
+        self.query_context_label.setSizePolicy(QSizePolicy.Policy.Ignored,QSizePolicy.Policy.Preferred)
+        document_actions=QHBoxLayout()
+        document_actions.setContentsMargins(8,3,8,3)
+        document_actions.addWidget(self.new_query_button)
+        document_actions.addWidget(self.save_query_button)
+        document_actions.addWidget(self.query_context_label,1)
+        qlayout.addLayout(document_actions)
+        qlayout.addWidget(self.query_tabs,1)
         self.output_tabs=QTabWidget()
         self.results=QTableWidget()
         self.results.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
@@ -239,6 +266,10 @@ class MainWindow(QMainWindow):
         self.output_tabs.addTab(self.results,self.text('results'))
         self.output_tabs.addTab(self.messages,self.text('messages'))
         self.tabs.addTab(self.query_page,self.text('sql_editor'))
+        self.query_tabs.currentChanged.connect(self._query_changed)
+        self.query_tabs.tabCloseRequested.connect(self.close_query_tab)
+        self._add_query_editor('-- '+self.text('tip')+'\n\n-- '+self.text('try_sql')+'\n')
+        self._update_query_context()
         self.diagram_page=QWidget()
         diagram_layout=QVBoxLayout(self.diagram_page)
         diagram_layout.setContentsMargins(7,7,7,7)
@@ -279,6 +310,21 @@ class MainWindow(QMainWindow):
         self.diagram_actions_scroll.setMaximumHeight(90)
         self.diagram_actions_scroll.setSizePolicy(QSizePolicy.Policy.Expanding,QSizePolicy.Policy.Fixed)
         diagram_layout.addWidget(self.diagram_actions_scroll)
+        diagram_export_row=QHBoxLayout()
+        # This control is always visible, even when the main toolbar scrolls.
+        self.diagram_export_button=QPushButton(self.text('export_erd'))
+        self.diagram_export_button.setObjectName('diagramExportButton')
+        self.diagram_export_button.setProperty('role','primary')
+        self.diagram_export_button.clicked.connect(self.export_diagram)
+        self.diagram_focus_button=QPushButton(self.text('diagram_focus'))
+        self.diagram_focus_button.setObjectName('diagramFocusButton')
+        self.diagram_focus_button.setCheckable(True)
+        self.diagram_focus_button.toggled.connect(self.focus_diagram)
+        self._diagram_hidden_docks=[]
+        diagram_export_row.addWidget(self.diagram_export_button)
+        diagram_export_row.addWidget(self.diagram_focus_button)
+        diagram_export_row.addStretch(1)
+        diagram_layout.addLayout(diagram_export_row)
         self.diagram_hint=QLabel(self.text('diagram_hint'))
         self.diagram_hint.setProperty('role','muted')
         self.diagram_hint.setWordWrap(True)
@@ -401,6 +447,7 @@ class MainWindow(QMainWindow):
         self.bottom_line=QLabel(self.text('v_notice'))
         self.statusBar().addPermanentWidget(self.bottom_line)
         self.statusBar().showMessage(self.text('ready'))
+        self.tabs.currentChanged.connect(self._leave_diagram_focus)
         self.activate_main_tab(self.welcome)
     def install_tab_close_button(self, page):
         """Explicit visible ×; close only the view and never drop table/data."""
@@ -471,12 +518,16 @@ class MainWindow(QMainWindow):
         self.menuBar().clear()
         filemenu=self.menuBar().addMenu(self.text('file'))
         self.act_new=self.action(self.text('new_database'),self.new_database,'new','Ctrl+N')
-        self.act_open=self.action(self.text('open_database'),self.open_dialog,'open','Ctrl+O')
+        self.act_open=self.action('باز کردن دیتابیس یا اسکریپت…' if self.lang=='fa' else 'Open Database or Script…',self.open_dialog,'open','Ctrl+O')
         self.act_close=self.action(self.text('close_database'),self.close_database)
         self.act_exit=self.action(self.text('exit'),self.close)
         for a in [self.act_new,self.act_open,self.act_close]:filemenu.addAction(a)
         self.act_open_script=self.action(ui('Open SQL Script…',self.lang),self.open_sql_file,'open','Ctrl+Shift+O')
-        filemenu.addAction(self.act_open_script)
+        self.act_new_query=self.action(self.text('new_query'),self.new_query,'new','Ctrl+Shift+N')
+        self.act_save_query=self.action(self.text('save_query'),self.save_query,'save','Ctrl+S')
+        self.act_save_query_as=self.action(self.text('save_query_as'),self.save_query_as,None,'Ctrl+Shift+S')
+        for action in (self.act_new_query,self.act_open_script,self.act_save_query,self.act_save_query_as):
+            filemenu.addAction(action)
         filemenu.addSeparator()
         filemenu.addAction(self.act_exit)
         dbmenu=self.menuBar().addMenu(self.text('database'))
@@ -514,6 +565,7 @@ class MainWindow(QMainWindow):
         view.addAction(self.action(ui('Show All Panels',self.lang),self.show_all_panels))
         view.addAction(self.action(ui('Reset Window Layout',self.lang),self.reset_window_layout))
         helpmenu=self.menuBar().addMenu(self.text('help'))
+        helpmenu.addAction(self.action(self.text('compatibility_guide'),self.show_compatibility_guide,'help'))
         helpmenu.addAction(self.action(self.text('report_bug'),self.report_bug,'help'))
         helpmenu.addAction(self.action(self.text('email_app'),self.report_mailto))
         helpmenu.addSeparator()
@@ -528,8 +580,10 @@ class MainWindow(QMainWindow):
         self.addToolBar(Qt.ToolBarArea.TopToolBarArea,self.toolbar)
         view.insertAction(view.actions()[0],self.toolbar.toggleViewAction())
         view.insertSeparator(view.actions()[1])
-        for a in (self.act_new,self.act_open,self.act_table,self.act_relation,self.act_script,self.act_run,self.act_refresh):
+        for a in (self.act_new_query,self.act_new,self.act_open,self.act_open_script,self.act_table,self.act_relation,self.act_script,self.act_run,self.act_refresh):
             self.toolbar.addAction(a)
+            if a is self.act_new_query:
+                self.toolbar.widgetForAction(a).setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
             if a==self.act_open or a==self.act_relation:self.toolbar.addSeparator()
         filler=QWidget()
         from PySide6.QtWidgets import QSizePolicy
@@ -569,7 +623,7 @@ class MainWindow(QMainWindow):
             self.theme=new
             self.prefs.setValue('theme',new)
             apply_palette(QApplication.instance(),new)
-            self.editor.set_theme(new)
+            for editor in self._query_editors():editor.set_theme(new)
             self.diagram.set_theme(new)
             self.build_commands()
             self.resize_diagram_toolbar()
@@ -584,7 +638,7 @@ class MainWindow(QMainWindow):
                            (self.diagram_page,self.text('diagram'))):
             idx=self.tabs.indexOf(page)
             if idx>=0:self.tabs.setTabText(idx,label)
-        self.bottomdock.setWindowTitle('Query Results / Messages' if self.lang=='en' else 'نتایج و پیام‌های پرس‌وجو')
+        self._show_query_output(self.editor)
         for dock in (self.leftdock,self.rightdock,self.bottomdock):
             header=dock.titleBarWidget()
             if isinstance(header,ClearDockTitleBar):header.set_language(self.lang)
@@ -603,6 +657,13 @@ class MainWindow(QMainWindow):
         self.zoom_in_button.setText('+  '+self.text('diagram_zoom_in'))
         self.zoom_out_button.setText('−  '+self.text('diagram_zoom_out'))
         self.query_hint_label.setText(ui('SQL Editor  ·  IntelliSense: Ctrl+Space',self.lang))
+        self.query_hint_label.setToolTip(self.query_hint_label.text())
+        self.new_query_button.setText(self.text('new_query'))
+        self.save_query_button.setText(self.text('save_query'))
+        self.diagram_export_button.setText(self.text('export_erd'))
+        self.diagram_focus_button.setText(self.text('diagram_unfocus' if self.diagram_focus_button.isChecked() else 'diagram_focus'))
+        for editor in self._query_editors():self._update_query_title(editor)
+        self._update_query_context()
         self.query_zoom_in_button.setToolTip(ui('Increase SQL editor font (Ctrl++ or Ctrl+=)',self.lang))
         self.query_zoom_out_button.setToolTip(ui('Decrease SQL editor font (Ctrl+-)',self.lang))
         self.query_zoom_reset_button.setToolTip(ui('Reset SQL font size (Ctrl+0)',self.lang))
@@ -636,6 +697,8 @@ class MainWindow(QMainWindow):
             for button in tab.findChildren(QPushButton):
                 if button.objectName()=='addRowButton':button.setText('＋  '+self.text('add_record'))
                 if button.objectName()=='refreshDataButton':button.setText(self.text('refresh'))
+                if button.objectName()=='showMoreRecordsButton':
+                    button.setText('نمایش رکوردهای بیشتر' if self.lang=='fa' else 'Show More Records')
         self.refresh_explorer()
     def diagramZoomButtonTooltip(self):
         for name,english in (
@@ -669,9 +732,19 @@ class MainWindow(QMainWindow):
         if dlg.exec() and dlg.created_path:
             self.load_database(dlg.created_path)
     def open_dialog(self):
-        path,_=QFileDialog.getOpenFileName(self,self.text('open_database'),str(APP_FOLDER),
-                'Database Files (*.db *.sqlite *.sqlite3);;All Files (*)')
-        if path:self.load_database(path)
+        title='باز کردن دیتابیس یا اسکریپت' if self.lang=='fa' else 'Open Database or Script'
+        path,_=QFileDialog.getOpenFileName(self,title,str(APP_FOLDER),
+                'Supported Files (*.db *.sqlite *.sqlite3 *.sql *.txt);;'
+                'SQL Scripts (*.sql *.txt);;Database Files (*.db *.sqlite *.sqlite3);;All Files (*)')
+        if not path:return
+        suffix=Path(path).suffix.lower()
+        if suffix in ('.sql','.txt'):
+            self._load_script_into_editor(path)
+        elif suffix in ('.db','.sqlite','.sqlite3'):
+            self.load_database(path)
+        else:
+            error(self,self.lang,LabError('فایل .sql یا دیتابیس .db/.sqlite را انتخاب کنید. فایل .bak بومی SQL Server پشتیبانی نمی‌شود.'
+                      if self.lang=='fa' else 'Choose a .sql script or a local .db/.sqlite database. Native SQL Server .bak is unsupported.'))
     def load_database(self,path):
         try:
             incoming=LabDatabase(path)
@@ -680,7 +753,7 @@ class MainWindow(QMainWindow):
             return
         if self.db:self.db.close()
         self.db=incoming
-        self.editor.set_database(incoming)
+        self._set_editor_databases(incoming)
         self._schema_seen=incoming.schema_version()
         self.setWindowTitle(self.text('app_name')+'  •  '+Path(path).stem+'  |  v'+APP_VERSION)
         if self.welcome is not None and self.tabs.indexOf(self.welcome)>=0:
@@ -697,7 +770,7 @@ class MainWindow(QMainWindow):
     def close_database(self):
         if self.db:self.db.close()
         self.db=None
-        self.editor.set_database(None)
+        self._set_editor_databases(None)
         self._schema_seen=None
         for table,tab in list(self.data_tabs.items()):
             index=self.tabs.indexOf(tab)
@@ -950,7 +1023,7 @@ class MainWindow(QMainWindow):
         info(self,self.lang,self.text('sample_ok'))
     def refresh_all(self):
         if not self.db:return
-        self.editor.refresh_completion_source()
+        for editor in self._query_editors():editor.refresh_completion_source()
         self.refresh_explorer()
         self.diagram.set_db(self.db)
         self._schema_seen=self.db.schema_version()
@@ -1034,7 +1107,7 @@ class MainWindow(QMainWindow):
             example=f'EXEC dbo.{name};  -- supply input arguments if required'
         else:
             example=f'SELECT dbo.{name}(/* arguments */);'
-        self.editor.setPlainText(example)
+        self._add_query_editor(example)
         self.activate_main_tab(self.query_page)
         if kind=='view':self.execute_sql()
 
@@ -1168,7 +1241,20 @@ class MainWindow(QMainWindow):
             closeview.clicked.connect(lambda:self.close_data_page(table))
             top.addWidget(closeview)
             layout.addLayout(top)
-            grid=QTableWidget()
+            view_controls=QHBoxLayout()
+            view_label=QLabel()
+            view_label.setObjectName('recordWindowCount')
+            view_controls.addWidget(view_label,1)
+            more=QPushButton('نمایش رکوردهای بیشتر' if self.lang=='fa' else 'Show More Records')
+            more.setObjectName('showMoreRecordsButton')
+            more.clicked.connect(lambda:t_load_more())
+            view_controls.addWidget(more)
+            layout.addLayout(view_controls)
+            page._record_limit=500
+            def t_load_more():
+                page._record_limit+=500
+                self.update_data_tab(table)
+            grid=RecordGrid()
             grid.setObjectName('dataGrid')
             grid.setAlternatingRowColors(True)
             grid.setTabKeyNavigation(True)
@@ -1181,6 +1267,7 @@ class MainWindow(QMainWindow):
             grid.itemChanged.connect(lambda item,t=table:self._edit_data_cell(t,item))
             grid.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
             grid.customContextMenuRequested.connect(lambda pos,t=table:self.data_grid_menu(t,pos))
+            grid.deleteRequested.connect(lambda t=table:self.delete_selected_record(t,quiet=True))
             grid._saveShortcut=QShortcut(QKeySequence('Ctrl+Return'),grid)
             grid._saveShortcut.setContext(Qt.ShortcutContext.WidgetWithChildrenShortcut)
             grid._saveShortcut.activated.connect(
@@ -1196,11 +1283,20 @@ class MainWindow(QMainWindow):
         page=self.data_tabs[table]
         grid=page.findChild(QTableWidget,'dataGrid')
         try:
-            names,rows,locators=editable_records(self.db,table)
+            limit=page._record_limit
+            names,rows,locators=editable_records(self.db,table,limit+1)
+            has_more=len(rows)>limit
+            rows,locators=rows[:limit],locators[:limit]
         except (LabError,Exception) as exc:
             self.close_data_page(table)
             self.statusBar().showMessage(f'{table}: {exc}. The stale data tab has been closed.',12000)
             return
+        page._has_more_records=has_more
+        page.findChild(QPushButton,'showMoreRecordsButton').setVisible(has_more)
+        count=page.findChild(QLabel,'recordWindowCount')
+        count.setText((f'{len(rows)} رکورد نمایش داده شده'+('؛ رکوردهای بیشتری موجود است' if has_more else ''))
+                      if self.lang=='fa' else
+                      (f'{len(rows)} records shown'+('; more records available' if has_more else '')))
         page._row_locators=locators
         page._loading=True
         grid.setUpdatesEnabled(False)
@@ -1257,6 +1353,7 @@ class MainWindow(QMainWindow):
                 values[name]=cell_value(self.db,table,name,raw)
             from model_ext import insert_data
             insert_data(self.db,table,values)
+            if page._record_limit==0:page._record_limit=1
         except Exception as exc:
             error(self,self.lang,exc)
             grid.setFocus()
@@ -1302,7 +1399,8 @@ class MainWindow(QMainWindow):
 
     def _record_target(self,table=None):
         if not self.require_db():return None
-        table=table or self.selected_table()
+        current=self.tabs.currentWidget()
+        table=table or next((name for name,page in self.data_tabs.items() if page is current),None) or self.selected_table()
         if not table:
             QMessageBox.information(self,ui('Select a table',self.lang),'Open a table from Object Explorer first.')
             return None
@@ -1337,53 +1435,247 @@ class MainWindow(QMainWindow):
             grid.setCurrentCell(row,col)
             grid.editItem(cell)
 
-    def delete_selected_record(self,table=None):
-        selection=self._record_target(table)
-        if not selection:return
-        name,locator=selection
-        if QMessageBox.question(self,ui('Delete record',self.lang),
-            f'Permanently delete the selected row from {name}? This cannot be undone.',
+    def delete_selected_record(self,table=None,rows=None,quiet=False):
+        if not self.db:return
+        current=self.tabs.currentWidget()
+        table=table or next((name for name,page in self.data_tabs.items() if page is current),None)
+        page=self.data_tabs.get(table)
+        if page is None:
+            if not quiet:
+                QMessageBox.information(self,ui('Select a record',self.lang),
+                    'ابتدا صفحه‌ی رکوردهای جدول را باز کنید.' if self.lang=='fa' else
+                    'Open the table records view first.')
+            return
+        grid=page.findChild(RecordGrid,'dataGrid')
+        locators=page._row_locators
+        rows=grid.selected_record_rows(len(locators)) if rows is None else rows
+        targets=[locators[r] for r in sorted(set(rows)) if 0<=r<len(locators)]
+        if not targets:
+            if not quiet:
+                QMessageBox.information(self,ui('Select a record',self.lang),
+                    'ابتدا یک یا چند رکورد ذخیره‌شده را انتخاب کنید.' if self.lang=='fa' else
+                    'Select one or more saved records first.')
+            return
+        count=len(targets)
+        prompt=(f'{count} رکورد انتخاب‌شده از جدول {table} حذف شود؟ این کار برگشت‌پذیر نیست.'
+                if self.lang=='fa' else
+                f'Permanently delete {count} selected record(s) from {table}? This cannot be undone.')
+        if QMessageBox.question(self,ui('Delete record',self.lang),prompt,
             QMessageBox.StandardButton.Yes|QMessageBox.StandardButton.No,
             QMessageBox.StandardButton.No)!=QMessageBox.StandardButton.Yes:return
-        try:delete_record(self.db,name,locator)
-        except Exception as exc:error(self,self.lang,exc);return
-        self.refresh_all()
-        self.statusBar().showMessage(ui('One record deleted from ',self.lang)+name,8000)
+        if self.data_tabs.get(table) is not page:return
+        try:
+            deleted=delete_records(self.db,table,targets)
+        except Exception as exc:
+            error(self,self.lang,exc);return
+        # Do not silently fill the space with a previously hidden record.
+        if page._has_more_records:
+            page._record_limit=max(0,len(locators)-deleted)
+        self.update_data_tab(table)
+        self.statusBar().showMessage((f'{deleted} رکورد از {table} حذف شد.' if self.lang=='fa'
+            else f'{deleted} record(s) deleted from {table}.'),8000)
 
     def data_grid_menu(self,table,pos):
         page=self.data_tabs.get(table)
         if not page:return
-        grid=page.findChild(QTableWidget,'dataGrid')
-        row=grid.rowAt(pos.y())
-        if row>=0:grid.selectRow(row)
+        grid=page.findChild(RecordGrid,'dataGrid')
+        rows=grid.select_context_target(pos,len(page._row_locators))
         menu=QMenu(self)
         menu.addAction(ui('Insert Record…',self.lang),lambda:self.insert_row(table))
-        menu.addAction(ui('Edit Selected Record…',self.lang),lambda:self.edit_selected_record(table))
-        menu.addAction(ui('Delete Selected Record…',self.lang),lambda:self.delete_selected_record(table))
+        edit=menu.addAction(ui('Edit Selected Record…',self.lang),lambda:self.edit_selected_record(table))
+        edit.setEnabled(len(rows)==1 and grid.currentRow() in rows)
+        label=(f'حذف {len(rows)} رکورد انتخاب‌شده   (Delete)' if self.lang=='fa'
+               else f'Delete {len(rows)} Selected Record(s)   (Delete)')
+        delete=menu.addAction(label,lambda:self.delete_selected_record(table,rows=rows))
+        delete.setEnabled(bool(rows))
         menu.exec(grid.viewport().mapToGlobal(pos))
 
-    def open_sql_file(self):
-        """Review SQL file in Query Editor and require consent before execution."""
-        path,_=QFileDialog.getOpenFileName(self,ui('Open SQL Script',self.lang),str(APP_FOLDER),
-                                         'SQL scripts (*.sql);;Text files (*.txt);;All files (*)')
-        if not path:return
+    def _query_editors(self):
+        return [self.query_tabs.widget(i) for i in range(self.query_tabs.count())]
+
+    def _add_query_editor(self, text='', path=None):
+        self._query_serial+=1
+        editor=SQLEditor(self.theme)
+        editor.query_number=self._query_serial
+        editor.query_path=Path(path).resolve() if path else None
+        editor.setPlainText(text)
+        # Qt's plain-text document normalizes CR/CRLF to LF. Retain the exact
+        # source for unchanged full-document preview/restore and file saves.
+        editor.source_text=text
+        editor.source_preview=editor.toPlainText()
+        editor.set_database(self.db)
         try:
-            script=read_sql_script(path)
-        except (OSError,UnicodeError,LabError) as exc:
-            error(self,self.lang,exc);return
-        self.editor.setPlainText(script)
+            size=int(self.prefs.value('editor/font_size',editor.DEFAULT_FONT))
+        except (TypeError,ValueError,OverflowError):
+            size=editor.DEFAULT_FONT
+        editor.set_zoom(size)
+        editor.on_zoom_changed=lambda size,e=editor:self.update_query_zoom_label(size) if e is self.editor else None
+        editor.document().modificationChanged.connect(lambda _,e=editor:self._update_query_title(e))
+        self.query_tabs.addTab(editor,'')
+        self._update_query_title(editor)
+        self.query_tabs.setCurrentWidget(editor)
+        return editor
+
+    def _query_name(self,editor):
+        return editor.query_path.name if editor.query_path else self.text('query_number',number=editor.query_number)
+
+    def _update_query_title(self,editor):
+        index=self.query_tabs.indexOf(editor)
+        if index>=0:
+            label=self._query_name(editor)
+            if editor.document().isModified():label+=' *'
+            self.query_tabs.setTabText(index,label)
+            self.query_tabs.setTabToolTip(index,str(editor.query_path) if editor.query_path else label)
+
+    def _query_changed(self,index):
+        if index<0:return
+        self.editor=self.query_tabs.widget(index)
+        self.update_query_zoom_label(self.editor.font_point_size)
+        self._show_query_output(self.editor)
+
+    def _show_query_output(self,editor):
+        if not hasattr(self,'results'):return
+        columns,rows,messages,has_results,db_name=self._query_outputs.get(editor,([],[],'',False,''))
+        self.results.clear()
+        self.results.setColumnCount(len(columns))
+        self.results.setHorizontalHeaderLabels(columns)
+        self.results.setRowCount(len(rows))
+        for r,rec in enumerate(rows):
+            for c,cell in enumerate(rec):
+                self.results.setItem(r,c,QTableWidgetItem('NULL' if cell is None else str(cell)))
+        self.results.resizeColumnsToContents()
+        self.messages.setPlainText(messages)
+        self.output_tabs.setCurrentWidget(self.results if has_results else self.messages)
+        if hasattr(self,'bottomdock'):
+            caption=ui('Query Results / Messages',self.lang)
+            if db_name:caption+=' | '+self._query_name(editor)+' | '+db_name
+            self.bottomdock.setWindowTitle(caption)
+
+    def _set_editor_databases(self,db):
+        for editor in self._query_editors():editor.set_database(db)
+        self._update_query_context()
+
+    def _update_query_context(self):
+        name=self.db.path.name if self.db else self.text('no_db')
+        self.query_context_label.setText(self.text('query_context',database=name))
+
+    def new_query(self):
+        self._add_query_editor()
         self.activate_main_tab(self.query_page)
-        self.statusBar().showMessage(('اسکریپت بارگذاری شد: ' if self.lang=='fa' else 'Loaded SQL script: ')+Path(path).name,12000)
-        answer=QMessageBox.question(self,ui('Execute imported SQL script?',self.lang),
-            'Script loaded into the Query Editor for review.\n\n'
-            'Execution may CREATE, ALTER or DROP databases, tables, rows and relationships. '
-            'Only the documented T-SQL subset is supported; the simulator uses SQLite. '
-            'Scripts can partially run before an unsupported command fails.\n\n'
-            'Review the script and make a backup of existing databases. Execute now?',
-            QMessageBox.StandardButton.Yes|QMessageBox.StandardButton.No,
-            QMessageBox.StandardButton.No)
-        if answer==QMessageBox.StandardButton.Yes:
-            self.execute_sql()
+        self.editor.setFocus()
+
+    def _query_document_text(self,editor):
+        visible=editor.toPlainText()
+        if visible==editor.source_preview:
+            return editor.source_text
+        return visible
+
+    def _save_editor(self,editor,save_as=False):
+        path=editor.query_path
+        if save_as or path is None:
+            initial=path or APP_FOLDER/('Query'+str(editor.query_number)+'.sql')
+            filename,_=QFileDialog.getSaveFileName(self,self.text('save_query_as'),str(initial),
+                                                  'SQL scripts (*.sql);;Text files (*.txt)')
+            if not filename:return False
+            path=Path(filename)
+            if not path.suffix:
+                path=path.with_suffix('.txt' if 'Text files' in _ else '.sql')
+                if path.exists() and QMessageBox.question(self,self.text('save_query'),self.text('overwrite_file',path=str(path)))!=QMessageBox.StandardButton.Yes:
+                    return False
+            path=path.resolve()
+        if any(other is not editor and other.query_path==path for other in self._query_editors()):
+            QMessageBox.warning(self,self.text('err'),self.text('query_already_open'))
+            return False
+        # Atomic file replacement: a failed save must not overwrite/truncate
+        # the previous on-disk script or mark the editor clean.
+        f=QSaveFile(str(path))
+        text=self._query_document_text(editor)
+        data=text.encode('utf-8')
+        if not f.open(QIODevice.OpenModeFlag.WriteOnly):
+            error(self,self.lang,LabError(f.errorString()))
+            return False
+        if f.write(data)!=len(data):
+            message=f.errorString()
+            f.cancelWriting()
+            error(self,self.lang,LabError(message))
+            return False
+        if not f.commit():
+            error(self,self.lang,LabError(f.errorString()))
+            return False
+        editor.query_path=path
+        editor.source_text=text
+        editor.source_preview=editor.toPlainText()
+        editor.document().setModified(False)
+        self._update_query_title(editor)
+        self.statusBar().showMessage(self.text('query_saved',path=str(path)),9000)
+        return True
+
+    def save_query(self):
+        return self._save_editor(self.editor)
+
+    def save_query_as(self):
+        return self._save_editor(self.editor,True)
+
+    def _confirm_close_query(self,editor):
+        if not editor.document().isModified():return True
+        buttons=QMessageBox.StandardButton
+        response=QMessageBox.question(self,self.text('save_query'),
+            self.text('query_unsaved',name=self._query_name(editor)),
+            buttons.Yes|buttons.No|buttons.Cancel,buttons.Cancel)
+        if response==buttons.Yes:return self._save_editor(editor)
+        return response==buttons.No
+
+    def close_query_tab(self,index):
+        editor=self.query_tabs.widget(index)
+        if editor is None or not self._confirm_close_query(editor):return
+        # Keep at least one usable editor and avoid invalid active references.
+        if self.query_tabs.count()==1:self._add_query_editor()
+        self.query_tabs.removeTab(index)
+        self._query_outputs.pop(editor,None)
+        editor.deleteLater()
+
+    def open_sql_file(self):
+        path,_=QFileDialog.getOpenFileName(self,ui('Open SQL Script…',self.lang),str(APP_FOLDER),
+                                         'SQL scripts (*.sql *.txt);;All files (*)')
+        if path:self._load_script_into_editor(path)
+
+    def _load_script_into_editor(self,path):
+        """Open for review only. Never run any SQL when a file is selected."""
+        try:script=read_sql_script(path,allow_empty=True)
+        except (OSError,UnicodeError,LabError) as exc:
+            error(self,self.lang,exc)
+            return
+        resolved=Path(path).resolve()
+        existing=next((editor for editor in self._query_editors() if editor.query_path==resolved),None)
+        if existing is not None:
+            self.query_tabs.setCurrentWidget(existing)
+        else:
+            self._add_query_editor(script,resolved)
+        self.activate_main_tab(self.query_page)
+        self.editor.setFocus()
+        self.statusBar().showMessage(
+            (f'اسکریپت باز شد: {Path(path).name} | برای اجرا F5 بزنید.'
+             if self.lang=='fa' else f'Script opened: {Path(path).name} | Press F5 to run.'),15000)
+
+    def _restore_opened_export(self,script):
+        suggested=suggest_restore_name(script)
+        APP_FOLDER.mkdir(parents=True,exist_ok=True)
+        proposed=APP_FOLDER/(suggested+'.db')
+        if proposed.exists():
+            index=1
+            while (APP_FOLDER/(suggested+('_Restored' if index==1 else f'_Restored_{index}')+'.db')).exists():
+                index+=1
+            proposed=APP_FOLDER/(suggested+('_Restored' if index==1 else f'_Restored_{index}')+'.db')
+        path,_=QFileDialog.getSaveFileName(self,
+            'ساخت دیتابیس جدید از اسکریپت' if self.lang=='fa' else 'Restore Script into a New Database',
+            str(proposed),'Database Files (*.db)',options=QFileDialog.Option.DontConfirmOverwrite)
+        if not path:return None
+        dest=Path(path)
+        if dest.suffix.lower()!='.db':dest=dest.with_name(dest.name+'.db')
+        opened=restore_simulator_script(script,dest)
+        from tsql_compat import BatchResult
+        return BatchResult(opened, [], [], ('دیتابیس جدید از اسکریپت ساخته شد: ' if self.lang=='fa'
+            else 'Created database from SQL script: ')+str(opened.path))
 
     def insert_selected(self):
         if not self.require_db():return
@@ -1419,15 +1711,23 @@ class MainWindow(QMainWindow):
             self.refresh_all()
             error(self,self.lang,exc)
     def execute_sql(self):
-        statement=self.editor.textCursor().selectedText().replace('\u2029','\n') or self.editor.toPlainText()
+        # F5 always runs the current query document, not another tab's text.
+        self.activate_main_tab(self.query_page)
+        cursor=self.editor.textCursor()
+        statement=cursor.selectedText().replace('\u2029','\n') if cursor.hasSelection() else self._query_document_text(self.editor)
         if not statement.strip():return
         original=self.db
         try:
-            result=run_script(self.db,statement,APP_FOLDER)
+            if not self.editor.textCursor().hasSelection() and is_simulator_restore_script(statement):
+                result=self._restore_opened_export(statement)
+                if result is None:return
+            else:
+                result=run_script(self.db,statement,APP_FOLDER)
         except Exception as exc:
             self.bottomdock.show()
             self.output_tabs.setCurrentWidget(self.messages)
-            self.messages.setPlainText(str(exc))
+            self._query_outputs[self.editor]=([],[],str(exc),False,original.path.name if original else self.text('no_db'))
+            self._show_query_output(self.editor)
             error(self,self.lang,exc)
             # CREATE/USE before the failing statement may have already committed.
             if self.db:self.refresh_all()
@@ -1436,7 +1736,7 @@ class MainWindow(QMainWindow):
             # The runner preserves the old connection until a successful USE.
             if original is not None:original.close()
             self.db=result.database
-            self.editor.set_database(self.db)
+            self._set_editor_databases(self.db)
             if self.welcome is not None and self.tabs.indexOf(self.welcome)>=0:
                 self.tabs.removeTab(self.tabs.indexOf(self.welcome))
             for table,page in list(self.data_tabs.items()):
@@ -1446,17 +1746,10 @@ class MainWindow(QMainWindow):
             self.data_tabs.clear()
             self.setWindowTitle(self.text('app_name')+'  •  '+self.db.path.stem+'  |  v'+APP_VERSION)
             self.build_commands()
-        self.results.clear()
-        self.results.setColumnCount(len(result.columns))
-        self.results.setHorizontalHeaderLabels(result.columns)
-        self.results.setRowCount(len(result.rows))
-        for r,rec in enumerate(result.rows):
-            for c,cell in enumerate(rec):
-                self.results.setItem(r,c,QTableWidgetItem('NULL' if cell is None else str(cell)))
-        self.results.resizeColumnsToContents()
-        self.messages.setPlainText(result.messages)
+        self._query_outputs[self.editor]=(result.columns,result.rows,result.messages,bool(result.columns),
+                                          self.db.path.name if self.db else self.text('no_db'))
+        self._show_query_output(self.editor)
         self.bottomdock.show()
-        self.output_tabs.setCurrentWidget(self.results if result.columns else self.messages)
         if self.db:self.refresh_all()
 
     def generate_scripts(self):
@@ -1467,20 +1760,60 @@ class MainWindow(QMainWindow):
         ScriptExportWizard(self.db,self.lang,self,on_open=self.open_export_in_editor).exec()
     def open_export_in_editor(self,script: str):
         """Generate Scripts -> Open in new query editor (without executing)."""
-        self.editor.setPlainText(script)
+        editor=self._add_query_editor(script)
+        editor.document().setModified(True) # generated output has not been saved
         self.activate_main_tab(self.query_page)
         self.editor.setFocus()
         self.statusBar().showMessage(ui('Script opened in Query Editor. Review it before execution.',self.lang),9000)
 
     def export_diagram(self):
         if not self.require_db():return
-        path,_=QFileDialog.getSaveFileName(self,self.text('export_erd'),'Database_Diagram.png','PNG Image (*.png)')
-        if path:
-            try:
-                if not path.lower().endswith('.png'):path+='.png'
-                if not self.diagram.export_png(path):raise RuntimeError('Could not save PNG file.')
-                info(self,self.lang,path)
-            except Exception as exc:error(self,self.lang,exc)
+        if not self.diagram.nodes:
+            QMessageBox.information(self,self.text('export_erd'),self.text('diagram_empty'))
+            return
+        path,selected=QFileDialog.getSaveFileName(self,self.text('export_erd'),
+                str(self.db.path.parent/(self.db.path.stem+'_Diagram')),
+                'PNG Image (*.png);;PDF Document (*.pdf)')
+        if not path:return
+        try:
+            suffix=Path(path).suffix.lower()
+            if suffix not in ('.png','.pdf'):
+                suffix='.pdf' if 'PDF' in selected else '.png'
+                path+=suffix
+                if Path(path).exists() and QMessageBox.question(self,self.text('export_erd'),self.text('overwrite_file',path=path))!=QMessageBox.StandardButton.Yes:
+                    return
+            exporter=self.diagram.export_pdf if suffix=='.pdf' else self.diagram.export_png
+            if not exporter(path):raise RuntimeError('Could not save diagram file.')
+            info(self,self.lang,path)
+        except Exception as exc:error(self,self.lang,exc)
+    def focus_diagram(self,active):
+        if active:
+            self._diagram_hidden_docks=[dock for dock in (self.leftdock,self.rightdock,self.bottomdock)
+                                      if not dock.isHidden() and not dock.isFloating()]
+            for dock in self._diagram_hidden_docks:dock.hide()
+            self.activate_main_tab(self.diagram_page)
+        else:
+            for dock in self._diagram_hidden_docks:dock.show()
+            self._diagram_hidden_docks=[]
+        self.diagram_focus_button.setText(self.text('diagram_unfocus' if active else 'diagram_focus'))
+    def _leave_diagram_focus(self,_index):
+        if self.diagram_focus_button.isChecked() and self.tabs.currentWidget() is not self.diagram_page:
+            self.diagram_focus_button.setChecked(False)
+    def show_compatibility_guide(self):
+        from compatibility_guide import guide_html
+        dlg=QDialog(self)
+        dlg.setWindowTitle(self.text('compatibility_guide'))
+        dlg.resize(800,650)
+        layout=QVBoxLayout(dlg)
+        content=QTextEdit()
+        content.setReadOnly(True)
+        content.setHtml(guide_html(self.lang))
+        layout.addWidget(content)
+        buttons=QDialogButtonBox(QDialogButtonBox.StandardButton.Close)
+        buttons.button(QDialogButtonBox.StandardButton.Close).setText(self.text('close'))
+        buttons.rejected.connect(dlg.reject)
+        layout.addWidget(buttons)
+        dlg.exec()
     def bug_email_draft(self):
         if self.lang=='fa':
             subject=f'گزارش خطای شبیه‌ساز SQL Server | نسخه {APP_VERSION}'
@@ -1504,10 +1837,21 @@ class MainWindow(QMainWindow):
     def about(self):
         QMessageBox.about(self,self.text('about'),self.text('about_text'))
     def closeEvent(self,event):
+        for editor in self._query_editors():
+            if not self._confirm_close_query(editor):
+                event.ignore()
+                return
+        if self.diagram_focus_button.isChecked():self.diagram_focus_button.setChecked(False)
         self.prefs.setValue('window/geometry',self.saveGeometry())
         self.prefs.setValue('window/docks',self.saveState())
         self.prefs.sync()
-        if self.db:self.db.close()
+        self.schema_timer.stop()
+        if self.db:
+            db,self.db=self.db,None
+            self._schema_seen=None
+            self._set_editor_databases(None)
+            self.diagram.set_db(None)
+            db.close()
         super().closeEvent(event)
 
 def run():

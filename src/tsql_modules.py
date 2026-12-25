@@ -109,7 +109,7 @@ def _replace_names_and_nstrings(sql: str) -> str:
     string_re = re.compile(r"N?'(?:''|[^'])*'|\"(?:\"\"|[^\"])*\"", re.I|re.S)
     def identifiers(part):
         part=re.sub(r'\[dbo\]\s*\.\s*\[([A-Za-z_]\w*)\]', r'"\1"', part, flags=re.I)
-        part=re.sub(r'\b\[dbo\]\s*\.\s*([A-Za-z_]\w*)', r'"\1"', part, flags=re.I)
+        part=re.sub(r'(?<![\w\]])\[dbo\]\s*\.\s*([A-Za-z_]\w*)', r'"\1"', part, flags=re.I)
         part=re.sub(r'\bdbo\s*\.\s*\[([A-Za-z_]\w*)\]', r'"\1"', part, flags=re.I)
         part=re.sub(r'\bdbo\s*\.\s*([A-Za-z_]\w*)', r'"\1"', part, flags=re.I)
         part=re.sub(r'\bISNULL\s*\(', 'IFNULL(', part, flags=re.I)
