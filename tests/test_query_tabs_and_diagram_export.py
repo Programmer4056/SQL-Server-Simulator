@@ -113,7 +113,7 @@ class QueryTabTests(unittest.TestCase):
         with patch('app.QFileDialog.getSaveFileName',return_value=(str(copy),'SQL scripts (*.sql)')):
             self.assertTrue(self.window.save_query_as())
         self.assertEqual(copy.read_bytes(),path.read_bytes())
-        self.assertEqual(second.query_path,copy)
+        self.assertEqual(second.query_path.resolve(),copy.resolve())
         self.window.query_tabs.setCurrentWidget(first)
         with patch('app.QMessageBox.warning') as warn,patch('app.QFileDialog.getSaveFileName',return_value=(str(copy),'SQL scripts (*.sql)')):
             self.assertFalse(self.window.save_query())

@@ -53,7 +53,7 @@ class ScriptOpenFlowTests(unittest.TestCase):
         with patch('app.APP_FOLDER',self.root):
             QTest.keyClick(self.window.editor,Qt.Key.Key_F5)
         self.assertIsNotNone(self.window.db)
-        self.assertEqual(self.window.db.path,self.root/'School_Import_Demo.db')
+        self.assertEqual(self.window.db.path.resolve(),(self.root/'School_Import_Demo.db').resolve())
         self.assertEqual(self.window.results.item(0,1).text(),'مهندسی کامپیوتر')
         self.assertEqual(self.window.db.check_integrity(),[])
 
@@ -70,9 +70,9 @@ class ScriptOpenFlowTests(unittest.TestCase):
         self.assertFalse(dest.exists())
         with patch('app.APP_FOLDER',self.root), patch('app.QFileDialog.getSaveFileName',return_value=(str(dest),'')) as dialog:
             QTest.keyClick(self.window.editor,Qt.Key.Key_F5)
-        self.assertEqual(Path(dialog.call_args.args[2]),dest)
+        self.assertEqual(Path(dialog.call_args.args[2]).resolve(),dest.resolve())
         self.assertIsNotNone(self.window.db)
-        self.assertEqual(self.window.db.path,dest)
+        self.assertEqual(self.window.db.path.resolve(),dest.resolve())
         self.assertEqual(self.window.db.connection.execute('SELECT Name FROM Student').fetchone()[0],'علی')
 
     def test_unchanged_script_preview_save_and_f5_preserve_crlf_and_cr(self):
